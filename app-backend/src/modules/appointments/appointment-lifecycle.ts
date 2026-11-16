@@ -7,7 +7,7 @@
 /// igual las citas de todos los tenants.
 
 import prisma from "@/shared/database/prisma";
-import { buildUTCDate } from "@/shared/time/appointment-datetime";
+import { tryAppointmentInstants } from "@/shared/time/appointment-datetime";
 import { NotificationService } from "../notifications/notifications.service";
 
 /// Procesa el ciclo de vida de las citas pendientes y confirmadas:
@@ -43,10 +43,22 @@ export async function processAppointmentLifecycle(
   });
 
   for (const appointment of appointments) {
-    const startDateTime = buildUTCDate(appointment.date, appointment.startMin);
-    const endDateTime = buildUTCDate(appointment.date, appointment.endMin);
-    const start = startDateTime.getTime();
-    const end = endDateTime.getTime();
+    // Fase 6: se prefieren los instantes autoritativos (`startsAt`/`endsAt`); para filas legacy
+    // canónicas sin ellos se cae al mapping aprobado de D0-1. Nunca se reinterpreta con la zona del
+    // proceso.
+    const instants = tryAppointmentInstants(appointment);
+
+    /// P2: una fila sin instantes autoritativos y no canónica no puede datarse. Se omite (y se
+    /// registra) en lugar de reinterpretarla como si ya estuviera reconciliada.
+    if (!instants) {
+      console.warn(
+        `[Appointments] El ciclo de vida omitió la cita ${appointment.id}: no tiene instantes autoritativos.`,
+      );
+      continue;
+    }
+
+    const start = instants.startsAt.getTime();
+    const end = instants.endsAt.getTime();
 
     // 🔴 cancelar si nunca se confirmó
     if (appointment.status === "PENDING" && start <= nowMs) {

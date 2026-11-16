@@ -150,6 +150,9 @@ describe("Integración Catalog–Appointments: serialización D5 de la oferta ba
         name: `Dr. Concurrencia ${unique}`,
         description: "Perfil para prueba de serialización D5",
         verificationStatus: "APPROVED",
+        /// D0-1: la reserva exige zona configurada; UTC evita transiciones DST y hace que los
+        /// instantes autoritativos coincidan con el mapping legacy.
+        timeZone: "UTC",
       },
       select: { id: true },
     });

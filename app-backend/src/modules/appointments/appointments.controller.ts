@@ -7,6 +7,10 @@ import {
   UpdateAppointmentStatusSchema,
 } from "./appointments.dto";
 import prisma from "@/shared/database/prisma";
+import {
+  parseCivilDate,
+  InvalidCivilDateError,
+} from "@/shared/time/zoned-datetime";
 
 export class AppointmentsController {
   // crear una cita
@@ -141,20 +145,22 @@ export class AppointmentsController {
         return res.status(400).json({ message: "Faltan parámetros" });
       }
 
-      // Fecha LOCAL del negocio
-      const date = new Date(`${dateStr}T00:00:00`);
-
-      const startOfDay = new Date(date);
-      startOfDay.setHours(0, 0, 0, 0);
-
-      const endOfDay = new Date(date);
-      endOfDay.setHours(24, 0, 0, 0);
+      /// D0-1: la disponibilidad se pide para una **fecha civil** (`YYYY-MM-DD`) y se interpreta en
+      /// la zona del profesional, nunca como fecha local del proceso.
+      let civil;
+      try {
+        civil = parseCivilDate(dateStr);
+      } catch (err) {
+        if (err instanceof InvalidCivilDateError) {
+          return res.status(400).json({ message: "Fecha inválida" });
+        }
+        throw err;
+      }
 
       const slots = await AppointmentService.getAvailability(
         professionalProfileId,
         serviceId,
-        startOfDay,
-        endOfDay,
+        civil,
         tenantId,
       );
 

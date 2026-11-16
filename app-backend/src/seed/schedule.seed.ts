@@ -3,9 +3,9 @@ import prisma from "../shared/database/prisma";
 
 export async function seedSchedules() {
   const schedules = [
-    { profileId: 1, dayOfWeek: 1, startMin: 540, endMin: 1020, isActive: true }, // Lunes Juan
-    { profileId: 1, dayOfWeek: 7, startMin: 540, endMin: 1020, isActive: true }, // Lunes Juan
-    { profileId: 1, dayOfWeek: 2, startMin: 540, endMin: 1020, isActive: true }, // Martes Juan
+    { profileId: 1, dayOfWeek: 1, startMin: 540, endMin: 1020, isActive: true }, // Lunes Juan (ISO 1)
+    { profileId: 1, dayOfWeek: 7, startMin: 540, endMin: 1020, isActive: true }, // Domingo Juan (ISO 7)
+    { profileId: 1, dayOfWeek: 2, startMin: 540, endMin: 1020, isActive: true }, // Martes Juan (ISO 2)
     { profileId: 2, dayOfWeek: 1, startMin: 480, endMin: 960, isActive: true },  // Lunes Ana
   ];
 

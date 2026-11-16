@@ -83,3 +83,36 @@ export class SocialLinkNotFoundError extends ProfileDomainError {
   }
 }
 
+/// El profesional no puede fijar/cambiar su zona horaria mientras tenga citas activas
+/// (`PENDING`/`CONFIRMED`) con fin futuro: el cambio reinterpretaría reservas ya creadas (D0-8).
+export class ProfessionalTimeZoneLockedError extends ProfileDomainError {
+  constructor(
+    message = "No puedes cambiar tu zona horaria mientras tengas citas activas. Cancélalas o espera a que concluyan e inténtalo de nuevo."
+  ) {
+    super(message);
+  }
+}
+
+/// El identificador de zona horaria recibido no es un IANA válido (D0-9). Nunca se asume la zona
+/// del host ni un valor por defecto.
+export class InvalidProfessionalTimeZoneError extends ProfileDomainError {
+  constructor(
+    message = 'Zona horaria inválida. Se espera un identificador IANA existente (ej. "America/Mexico_City").'
+  ) {
+    super(message);
+  }
+}
+
+/// El profesional tiene citas activas (`PENDING`/`CONFIRMED`) cuyos instantes no pueden datarse:
+/// la fila carece de `startsAt`/`endsAt` y su fecha civil no es canónica, o sus instantes son
+/// mixtos. Son exactamente las filas que la migración de Fase 6 dejó pendientes de resolución
+/// manual. El cambio de zona se bloquea hasta resolverlas, en coherencia con `appointmentInstants`:
+/// el fallback UTC solo es válido sobre filas canónicas (P2).
+export class UnresolvedActiveAppointmentsError extends ProfileDomainError {
+  constructor(
+    message = "No puedes cambiar tu zona horaria: tienes citas activas con datos temporales no reconciliados (fecha o instantes inconsistentes) que requieren resolución manual."
+  ) {
+    super(message);
+  }
+}
+

@@ -293,6 +293,11 @@ model ProfessionalProfile {
   avatar             String?
   description        String
   verificationStatus ProfessionalStatus @default(PENDING)
+  /// Zona horaria IANA de la agenda del profesional (D0-1). Propiedad de Profiles y se configura
+  /// solo por el flujo dedicado `PUT /api/professionals/me/time-zone`. `null` significa "no
+  /// configurada": nunca se interpreta como UTC ni como la zona del host, y bloquea disponibilidad
+  /// y reservas hasta que el titular la fije explícitamente. Nullable solo durante el rollout.
+  timeZone           String?
 
   ratingAvg   Float @default(0)
   ratingCount Int   @default(0)
@@ -447,9 +452,19 @@ model Appointment {
   guestId               Int?
   serviceId             Int
   professionalProfileId Int
+  /// Fecha civil (`YYYY-MM-DD`) codificada a medianoche UTC. Se conserva junto a `startMin/endMin`
+  /// como hora local; el instante autoritativo vive en `startsAt/endsAt`.
   date                  DateTime
   startMin              Int
   endMin                Int
+  /// Zona horaria IANA con la que se interpretó la cita al reservarla (snapshot, D0-1). Los cambios
+  /// posteriores de zona del profesional no reinterpretan esta cita. `null` solo en filas legacy
+  /// previas al backfill de Fase 6.
+  timeZone              String?
+  /// Instante UTC autoritativo de inicio (`Timestamptz(3)`), derivado al reservar y no recalculado.
+  startsAt              DateTime? @db.Timestamptz(3)
+  /// Instante UTC autoritativo de fin (`Timestamptz(3)`): `startsAt + duración` (tiempo transcurrido, D0-8).
+  endsAt                DateTime? @db.Timestamptz(3)
   status                AppointmentStatus @default(PENDING)
   payment               PaymentStatus     @default(PENDING)
   notes                 String?

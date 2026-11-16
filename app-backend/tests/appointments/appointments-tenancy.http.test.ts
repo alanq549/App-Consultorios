@@ -77,6 +77,9 @@ describe("Citas multi-tenant — reserva y disponibilidad", () => {
         userId: user.id,
         name: `Profesional ${label}`,
         description: "Biografía de prueba",
+        /// D0-1: sin zona configurada la disponibilidad y la reserva fallan; la agenda es UTC y sin
+        /// transiciones DST, de modo que el instante autoritativo coincide con el mapping legacy.
+        timeZone: "UTC",
       },
       select: { id: true },
     });
@@ -592,6 +595,37 @@ describe("Citas multi-tenant — reserva y disponibilidad", () => {
     } finally {
       notifySpy.mockRestore();
       errorSpy.mockRestore();
+    }
+  });
+
+  // -------------------- Datos no reconciliados (P2) --------------------
+
+  it("falla explícitamente la disponibilidad ante una cita activa sin instantes autoritativos (P2)", async () => {
+    // Fila con fecha civil NO canónica (no medianoche UTC) y sin instantes: es exactamente la que
+    // la migración de Fase 6 deja pendiente de resolución manual. La disponibilidad no debe
+    // omitirla del conjunto de ocupación —si lo hiciera, anunciaría un slot que la reserva, que
+    // falla cerrada ante esa misma fila, rechazaría.
+    const unreconciled = await prisma.appointment.create({
+      data: {
+        professionalProfileId: profileA,
+        serviceId: serviceA,
+        // Medianoche UTC + 12 h → no canónica.
+        date: new Date(`${futureDate}T12:00:00.000Z`),
+        startMin: 600,
+        endMin: 630,
+      },
+      select: { id: true },
+    });
+
+    try {
+      const response = await request(app)
+        .get("/api/appointments/availability")
+        .query({ professionalId: profileA, serviceId: serviceA, date: futureDate })
+        .set(TENANT_HEADER, String(tenantA));
+
+      expect(response.status).toBe(409);
+    } finally {
+      await prisma.appointment.delete({ where: { id: unreconciled.id } });
     }
   });
 });

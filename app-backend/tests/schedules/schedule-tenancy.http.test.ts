@@ -30,7 +30,10 @@ describe("Agenda multi-tenant — bloques horarios del profesional", () => {
   let profileA: number;
   let profileB: number;
   let profileSuspended: number;
+  /// Profesional con afiliación ACTIVE en DOS tenants: su agenda única debe verse igual desde ambos.
+  let profileDual: number;
   let scheduleAId: number;
+  let dualScheduleId: number;
   let professionalAToken: string;
 
   // IDs creados, para la limpieza en teardown.
@@ -140,9 +143,24 @@ describe("Agenda multi-tenant — bloques horarios del profesional", () => {
       await createProfessional("suspendido", tenantA, "SUSPENDED")
     ).profileId;
 
+    // Profesional con afiliación ACTIVE en AMBOS tenants: la agenda es global y única; no se clona
+    // ni se filtra por tenant (D0-3).
+    const professionalDual = await createProfessional("dual", tenantA, "ACTIVE");
+    profileDual = professionalDual.profileId;
+    const dualAffiliationB = await prisma.professionalTenantAffiliation.create({
+      data: {
+        professionalProfileId: profileDual,
+        tenantId: tenantB,
+        status: "ACTIVE",
+      },
+      select: { id: true },
+    });
+    affiliationIds.push(dualAffiliationB.id);
+
     scheduleAId = await createSchedule(profileA, 1, 540, 720);
     await createSchedule(profileB, 2, 540, 720);
     await createSchedule(profileSuspended, 3, 540, 720);
+    dualScheduleId = await createSchedule(profileDual, 5, 540, 720);
   });
 
   afterAll(async () => {
@@ -181,6 +199,24 @@ describe("Agenda multi-tenant — bloques horarios del profesional", () => {
     expect(response.status).toBe(200);
     expect(response.body).toHaveLength(1);
     expect(response.body[0].id).toBe(scheduleAId);
+  });
+
+  it("proyecta la misma agenda global desde dos tenants con afiliación activa (no la clona por tenant)", async () => {
+    const fromA = await request(app)
+      .get(`/api/schedules/professional/${profileDual}`)
+      .set(TENANT_HEADER, String(tenantA));
+
+    const fromB = await request(app)
+      .get(`/api/schedules/professional/${profileDual}`)
+      .set(TENANT_HEADER, String(tenantB));
+
+    expect(fromA.status).toBe(200);
+    expect(fromB.status).toBe(200);
+    // La agenda es del perfil y tenant-neutral: ambos tenants ven exactamente el mismo bloque,
+    // sin duplicados ni copias por afiliación (D0-3).
+    expect(fromA.body).toHaveLength(1);
+    expect(fromA.body[0].id).toBe(dualScheduleId);
+    expect(fromB.body).toEqual(fromA.body);
   });
 
   it("no expone la agenda del profesional en un tenant donde no está afiliado", async () => {

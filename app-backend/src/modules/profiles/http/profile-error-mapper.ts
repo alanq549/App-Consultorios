@@ -11,6 +11,8 @@ import {
   InvalidProfileStatusTransitionError,
   ProfileMissingSpecialtyError,
   UnsupportedRoleError,
+  ProfessionalTimeZoneLockedError,
+  InvalidProfessionalTimeZoneError,
 } from "../domain/profile-errors";
 
 export function mapProfileErrorToHttp(error: unknown): Error {
@@ -47,6 +49,15 @@ export function mapProfileErrorToHttp(error: unknown): Error {
   }
 
   if (error instanceof UnsupportedRoleError) {
+    return new AppError(error.message, 400);
+  }
+
+  // No se puede cambiar la zona con citas activas: conflicto de estado, no entrada inválida (D0-9).
+  if (error instanceof ProfessionalTimeZoneLockedError) {
+    return new AppError(error.message, 409);
+  }
+
+  if (error instanceof InvalidProfessionalTimeZoneError) {
     return new AppError(error.message, 400);
   }
 

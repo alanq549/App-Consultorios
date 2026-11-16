@@ -30,6 +30,9 @@ export interface ProfessionalProfileMeDTO {
   phone: string | null;
   avatar: string | null;
   description: string;
+  /// Zona horaria IANA de la agenda (D0-1). `null` = "no configurada": sin ella no se ofrece
+  /// disponibilidad ni se permite reservar. Se fija por `PUT /api/professionals/me/time-zone`.
+  timeZone: string | null;
   ratingAvg: number;
   ratingCount: number;
   verificationStatus: ProfessionalStatus;
@@ -57,5 +60,11 @@ export interface UpdateProfessionalProfileInput {
   name?: string;
   lastName?: string;
   phone?: string;
+}
+
+/// Entrada del flujo dedicado de zona horaria (D0-9). Solo el titular `PROFESSIONAL` la usa.
+/// La validación de que `timeZone` sea un identificador IANA real ocurre en el caso de uso.
+export interface SetProfessionalTimeZoneInput {
+  timeZone: string;
 }
 

@@ -25,6 +25,14 @@ export const UpdateProfessionalProfileSchema = z.object({
 
 export type UpdateProfessionalProfileDTO = z.infer<typeof UpdateProfessionalProfileSchema>;
 
+/// Flujo dedicado de zona horaria (D0-9): solo el titular PROFESSIONAL.
+/// La validez IANA se comprueba en el caso de uso (`isValidTimeZone`); aquí solo se exige presencia.
+export const SetProfessionalTimeZoneSchema = z.object({
+  timeZone: z.string().min(1, "La zona horaria es obligatoria"),
+});
+
+export type SetProfessionalTimeZoneDTO = z.infer<typeof SetProfessionalTimeZoneSchema>;
+
 // DTO para las redes sociales
 export const CreateSocialLinkSchema = z.object({
   type: SocialTypeEnum,

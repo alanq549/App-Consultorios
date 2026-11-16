@@ -1,7 +1,13 @@
 /// ARCHIVO: src/modules/profiles/infrastructure/prisma/prisma-professional-profile-repository.ts
 import prisma from "@/shared/database/prisma";
 import { PrismaClient, ProfessionalStatus } from "@prisma/client";
+import { TransactionContext } from "@/shared/types/transaction-context";
+import {
+  extractPrismaClientFromContext,
+  InvalidTransactionContextError,
+} from "@/shared/database/prisma-transaction-context";
 import { ProfessionalProfileRepository } from "../../application/ports/professional-profile-repository.port";
+import { ProfessionalTimeZoneRepository } from "../../application/ports/professional-time-zone-repository.port";
 import {
   ProfessionalProfileMeDTO,
   PublicProfessionalProfileDTO,
@@ -12,7 +18,7 @@ import { ProfessionalProfileNotFoundError } from "../../domain/profile-errors";
 import { CatalogSpecialtyChecker } from "../../application/ports/catalog-specialty-checker.port";
 
 export class PrismaProfessionalProfileRepository
-  implements ProfessionalProfileRepository
+  implements ProfessionalProfileRepository, ProfessionalTimeZoneRepository
 {
   async findByUserId(userId: number): Promise<ProfessionalProfileMeDTO | null> {
     const profile = await prisma.professionalProfile.findUnique({
@@ -44,6 +50,7 @@ export class PrismaProfessionalProfileRepository
       ratingAvg: profile.ratingAvg,
       ratingCount: profile.ratingCount,
       verificationStatus: profile.verificationStatus,
+      timeZone: profile.timeZone,
       specialties: profile.specialties.map((ps) => ({
         id: ps.specialty.id,
         name: ps.specialty.name,
@@ -99,6 +106,7 @@ export class PrismaProfessionalProfileRepository
       ratingAvg: profile.ratingAvg,
       ratingCount: profile.ratingCount,
       verificationStatus: profile.verificationStatus,
+      timeZone: profile.timeZone,
       specialties: profile.specialties.map((ps) => ({
         id: ps.specialty.id,
         name: ps.specialty.name,
@@ -536,6 +544,116 @@ export class PrismaProfessionalProfileRepository
       profileSuspended: false,
       previousStatus: profile.verificationStatus,
     };
+  }
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Flujo dedicado de zona horaria (Fase 6, D0-9)
+  // ───────────────────────────────────────────────────────────────────────────
+
+  /// Lookup del id de perfil por usuario. Lectura simple: admite ejecutarse fuera de transacción.
+  async findProfileIdByUserId(
+    userId: number,
+    txContext?: TransactionContext,
+  ): Promise<number | null> {
+    const db = extractPrismaClientFromContext(txContext);
+    const profile = await db.professionalProfile.findUnique({
+      where: { userId },
+      select: { id: true },
+    });
+    return profile ? profile.id : null;
+  }
+
+  /// Cuenta las citas activas (`PENDING`/`CONFIRMED`) cuyo instante de fin es posterior a `at`.
+  ///
+  /// Prefiere el instante autoritativo `endsAt`; para filas legacy sin instantes replica el mapping
+  /// de D0-1 **solo si la fecha es canónica** (medianoche UTC). Las filas no canónicas o con
+  /// instantes mixtos NO se evalúan aquí —no pueden datarse— y se reportan por
+  /// `countUnresolvedActiveAppointments`, en coherencia con `appointmentInstants` (P2). Se ejecuta
+  /// dentro de la transacción protegida por el row lock del perfil.
+  async countActiveAppointmentsEndingAfter(
+    profileId: number,
+    at: Date,
+    txContext: TransactionContext,
+  ): Promise<number> {
+    const db = this.requireTransactionalClient(
+      txContext,
+      "countActiveAppointmentsEndingAfter",
+    );
+    const rows = await db.$queryRaw<Array<{ count: number }>>`
+      SELECT COUNT(*)::int AS count
+      FROM "Appointment"
+      WHERE "professionalProfileId" = ${profileId}
+        AND "status" IN ('PENDING', 'CONFIRMED')
+        AND (
+              "endsAt" > ${at}
+              OR (
+                "endsAt" IS NULL
+                AND "startsAt" IS NULL
+                AND "date" = date_trunc('day', "date")
+                AND ("date" + ("endMin" * INTERVAL '1 minute')) AT TIME ZONE 'UTC' > ${at}
+              )
+            )
+    `;
+    return rows[0]?.count ?? 0;
+  }
+
+  /// Cuenta las citas activas (`PENDING`/`CONFIRMED`) cuyos instantes no pueden datarse: filas sin
+  /// `startsAt`/`endsAt` cuya fecha no es canónica (no medianoche UTC), o con un solo instante
+  /// presente (mixto). Son las mismas filas que la migración de Fase 6 dejó pendientes de
+  /// resolución manual; bloquear el cambio de zona evita reinterpretarlas. Se ejecuta dentro de la
+  /// transacción protegida por el row lock del perfil.
+  async countUnresolvedActiveAppointments(
+    profileId: number,
+    txContext: TransactionContext,
+  ): Promise<number> {
+    const db = this.requireTransactionalClient(
+      txContext,
+      "countUnresolvedActiveAppointments",
+    );
+    const rows = await db.$queryRaw<Array<{ count: number }>>`
+      SELECT COUNT(*)::int AS count
+      FROM "Appointment"
+      WHERE "professionalProfileId" = ${profileId}
+        AND "status" IN ('PENDING', 'CONFIRMED')
+        AND (
+              (("startsAt" IS NULL) <> ("endsAt" IS NULL))
+              OR (
+                "startsAt" IS NULL
+                AND "endsAt" IS NULL
+                AND "date" <> date_trunc('day', "date")
+              )
+            )
+    `;
+    return rows[0]?.count ?? 0;
+  }
+
+  /// Fija la zona horaria IANA del perfil. Debe ejecutarse bajo el row lock (D0-9).
+  async setTimeZone(
+    profileId: number,
+    timeZone: string,
+    txContext: TransactionContext,
+  ): Promise<{ id: number; timeZone: string }> {
+    const db = this.requireTransactionalClient(txContext, "setTimeZone");
+    return db.professionalProfile.update({
+      where: { id: profileId },
+      data: { timeZone },
+      select: { id: true, timeZone: true },
+    }) as Promise<{ id: number; timeZone: string }>;
+  }
+
+  /// Exige un `TransactionContext` válido y extrae su cliente transaccional. No permite el
+  /// fallback al cliente global: el `FOR UPDATE` debe ejecutarse dentro de la unidad de trabajo.
+  private requireTransactionalClient(
+    txContext: TransactionContext | undefined,
+    operation: string,
+  ) {
+    if (!txContext) {
+      throw new InvalidTransactionContextError(
+        `[Profiles] ${operation} requiere un TransactionContext activo. ` +
+          "Se rechazó el fallback al cliente Prisma global para no ejecutar la operación fuera de la transacción prevista.",
+      );
+    }
+    return extractPrismaClientFromContext(txContext);
   }
 }
 

@@ -5,6 +5,8 @@ import {
   extractPrismaClientFromContext,
 } from "@/shared/database/prisma-transaction-context";
 import { lockServiceRowForUpdate } from "@/shared/database/service-row-lock";
+import { lockProfessionalProfileForUpdate } from "@/shared/database/professional-profile-row-lock";
+import { AppError } from "@/shared/errors/AppError";
 import {
   AppointmentResponseDTO,
   CreateAppointmentDTO,
@@ -14,10 +16,24 @@ import { generateAvailabilitySlots } from "./availability.util";
 /* import { appointmentQueue } from "./appointment.worker"; */
 import { NotificationService } from "../notifications/notifications.service";
 import type { BookableService, CatalogReader } from "@/modules/catalog";
+import { tryAppointmentInstants } from "@/shared/time/appointment-datetime";
 import {
-  buildUTCDate,
-  parseCalendarDateUTC,
-} from "@/shared/time/appointment-datetime";
+  CivilDate,
+  InvalidCivilDateError,
+  NonexistentLocalTimeError,
+  AmbiguousLocalTimeError,
+  civilDateInTimeZone,
+  civilDateToUtcMidnight,
+  formatCivilDate,
+  localMinutesOfDay,
+  parseCivilDate,
+  resolveZonedInstant,
+  toIsoWeekday,
+  tryResolveZonedInstant,
+} from "@/shared/time/zoned-datetime";
+
+const MS_PER_DAY = 86_400_000;
+const MINUTES_PER_HOUR = 60;
 
 /// Cliente transaccional para las reservas. La creación de una cita se ejecuta dentro de una
 /// transacción y toma el lock de fila de la oferta (`Service`) antes de leerla y de insertar,
@@ -72,6 +88,10 @@ export class AppointmentService {
     const result = await transactionRunner.run(async (tx) => {
       const db = extractPrismaClientFromContext(tx) as Db;
 
+      /// D0-9: el lock del perfil se adquiere PRIMERO y luego el de la oferta. Así la reserva queda
+      /// serializada con las mutaciones de agenda (cambio de zona, CRUD de horarios) y no puede usar
+      /// una zona leída antes de un cambio ni colarse entre la validación y la escritura.
+      await lockProfessionalProfileForUpdate(data.professionalProfileId, tx);
       await lockServiceRowForUpdate(data.serviceId, tx);
 
       const service = await catalogReader.getBookableService(
@@ -85,31 +105,38 @@ export class AppointmentService {
         return null;
       }
 
-      const endMin = data.startMin + service.durationMin;
-      // PRE-D5: la fecha calendario se persiste siempre como medianoche UTC, independiente de la
-      // zona horaria del servidor, y el instante se combina en UTC.
-      const appointmentDate = parseCalendarDateUTC(data.date);
+      const timeZone = await this.resolveProfileTimeZone(db, data.professionalProfileId);
+
+      const civil = this.parseCivilDateOrThrow(data.date);
+      const appointmentDate = civilDateToUtcMidnight(civil);
+      const { startMin, endMin, startsAt, endsAt } =
+        this.resolveReservationInstants(
+          civil,
+          data.startMin,
+          service.durationMin,
+          timeZone,
+        );
+
       const now = new Date();
 
-      const appointmentDateTime = buildUTCDate(appointmentDate, data.startMin);
-
-      if (appointmentDateTime <= now) {
-        throw new Error("No puedes crear citas en el pasado");
+      if (startsAt <= now) {
+        throw new AppError("No puedes crear citas en el pasado", 400);
       }
 
       await this.validateSchedule(
         data.professionalProfileId,
-        appointmentDate,
-        data.startMin,
-        endMin,
+        civil,
+        timeZone,
+        startsAt,
+        endsAt,
         db,
       );
 
       await this.validateOverlap(
         data.professionalProfileId,
         appointmentDate,
-        data.startMin,
-        endMin,
+        startsAt,
+        endsAt,
         db,
       );
 
@@ -122,8 +149,13 @@ export class AppointmentService {
           professionalProfileId: data.professionalProfileId,
           serviceId: data.serviceId,
           date: appointmentDate,
-          startMin: data.startMin,
+          startMin,
           endMin,
+          /// Snapshot de zona y instantes autoritativos (D0-1): los cambios posteriores de zona del
+          /// profesional no reinterpretan esta cita.
+          timeZone,
+          startsAt,
+          endsAt,
           notes: data.notes,
         },
         include: {
@@ -190,6 +222,8 @@ export class AppointmentService {
     const result = await transactionRunner.run(async (tx) => {
       const db = extractPrismaClientFromContext(tx) as Db;
 
+      /// D0-9: mismo orden que el flujo regular — lock de perfil primero, luego el de la oferta.
+      await lockProfessionalProfileForUpdate(professionalProfileId, tx);
       await lockServiceRowForUpdate(data.serviceId, tx);
 
       const service = await catalogReader.getBookableService(
@@ -203,30 +237,38 @@ export class AppointmentService {
         return null;
       }
 
-      const endMin = data.startMin + service.durationMin;
-      // PRE-D5: mismo estándar que el flujo regular — fecha calendario en medianoche UTC.
-      const appointmentDate = parseCalendarDateUTC(data.date);
+      const timeZone = await this.resolveProfileTimeZone(db, professionalProfileId);
+
+      const civil = this.parseCivilDateOrThrow(data.date);
+      const appointmentDate = civilDateToUtcMidnight(civil);
+      const { startMin, endMin, startsAt, endsAt } =
+        this.resolveReservationInstants(
+          civil,
+          data.startMin,
+          service.durationMin,
+          timeZone,
+        );
+
       const now = new Date();
 
-      const appointmentDateTime = buildUTCDate(appointmentDate, data.startMin);
-
-      if (appointmentDateTime <= now) {
-        throw new Error("No puedes crear citas en el pasado");
+      if (startsAt <= now) {
+        throw new AppError("No puedes crear citas en el pasado", 400);
       }
 
       await this.validateSchedule(
         professionalProfileId,
-        appointmentDate,
-        data.startMin,
-        endMin,
+        civil,
+        timeZone,
+        startsAt,
+        endsAt,
         db,
       );
 
       await this.validateOverlap(
         professionalProfileId,
         appointmentDate,
-        data.startMin,
-        endMin,
+        startsAt,
+        endsAt,
         db,
       );
 
@@ -253,8 +295,12 @@ export class AppointmentService {
           professionalProfileId,
           serviceId: data.serviceId,
           date: appointmentDate,
-          startMin: data.startMin,
+          startMin,
           endMin,
+          /// Snapshot de zona e instantes autoritativos (D0-1).
+          timeZone,
+          startsAt,
+          endsAt,
           notes: data.notes,
         },
         include: {
@@ -330,10 +376,19 @@ export class AppointmentService {
     }
 
     if (status === "CONFIRMED") {
-      // PRE-D5: el instante se reconstruye en UTC, igual que en la creación de la cita.
-      const fullDate = buildUTCDate(appointment.date, appointment.startMin);
+      // Fase 6: el instante autoritativo es `startsAt` (con fallback al mapping legacy de D0-1).
+      const instants = tryAppointmentInstants(appointment);
 
-      if (fullDate < new Date())
+      /// P2: una cita sin instantes autoritativos y no canónica no puede datarse. Se rechaza con
+      /// error controlado en lugar de reinterpretarla como si estuviera reconciliada.
+      if (!instants) {
+        throw new AppError(
+          "No se puede confirmar la cita: no tiene instantes autoritativos y requiere revisión manual.",
+          409,
+        );
+      }
+
+      if (instants.startsAt < new Date())
         throw new Error("No se puede confirmar una cita pasada");
     }
 
@@ -450,10 +505,21 @@ export class AppointmentService {
 
     const now = new Date();
 
-    // Filtrar solo citas que todavía no pasaron (instante reconstruido en UTC — PRE-D5)
-    const upcoming = appointments.filter(
-      (appt) => buildUTCDate(appt.date, appt.startMin) >= now,
-    );
+    // Filtrar solo citas que todavía no pasaron (instante autoritativo `startsAt`, con fallback D0-1)
+    const upcoming = appointments.filter((appt) => {
+      const instants = tryAppointmentInstants(appt);
+
+      /// P2: una fila irresoluble se omite (y se registra) en lugar de reinterpretarla como si ya
+      /// estuviera reconciliada.
+      if (!instants) {
+        console.warn(
+          `[Appointments] Se omitió la cita ${appt.id} en "próximas": no tiene instantes autoritativos.`,
+        );
+        return false;
+      }
+
+      return instants.startsAt >= now;
+    });
 
     // Mapear usando el helper central para mantener consistencia
     return upcoming.map((appt) => this.mapToDTO(appt, !!appt.guest));
@@ -510,11 +576,14 @@ export class AppointmentService {
   }
 
   // Slots disponibles
+  ///
+  /// Fase 6 (D0-1/D0-2/D0-8): la disponibilidad se calcula para la **fecha civil** solicitada en la
+  /// zona del profesional (nunca en la zona del proceso). El día lógico y los minutos locales salen
+  /// de la fecha civil; "hoy" se decide en la zona del profesional.
   static async getAvailability(
     professionalProfileId: number,
     serviceId: number,
-    startOfDay: Date,
-    endOfDay: Date,
+    civil: CivilDate,
     tenantId: number,
   ) {
     const catalogReader = AppointmentService.getCatalogReader();
@@ -531,86 +600,239 @@ export class AppointmentService {
       return null;
     }
 
+    const profile = await prisma.professionalProfile.findUnique({
+      where: { id: professionalProfileId },
+      select: { timeZone: true },
+    });
+    const timeZone = profile?.timeZone ?? null;
+
+    // Sin zona configurada no se ofrece disponibilidad (D0-1).
+    if (!timeZone) {
+      throw new AppError(
+        "El profesional aún no ha configurado su zona horaria; no hay disponibilidad.",
+        409,
+      );
+    }
+
     const now = new Date();
+    const civilKey = formatCivilDate(civil);
+    const todayKey = formatCivilDate(civilDateInTimeZone(now, timeZone));
 
-    if (endOfDay <= now) return [];
+    // Día ya concluido: nada que ofrecer.
+    if (civilKey < todayKey) return [];
 
-    const durationMin = service.durationMin;
-    const jsDay = startOfDay.getUTCDay();
-    const dayOfWeek = jsDay === 0 ? 7 : jsDay;
+    const appointmentDate = civilDateToUtcMidnight(civil);
+    const dayOfWeek = toIsoWeekday(civil);
 
     const schedules = await prisma.schedule.findMany({
       where: { profileId: professionalProfileId, dayOfWeek, isActive: true },
       select: { startMin: true, endMin: true },
     });
 
+    /// P1: se leen también las citas del día anterior y posterior. Una cita puede cruzar medianoche
+    /// (su fecha civil difiere de la solicitada) y, sin embargo, sus instantes reales sí caen en el
+    /// rango; el solapamiento se decide por instantes, no por minutos locales.
     const appointments = await prisma.appointment.findMany({
       where: {
         professionalProfileId,
-        date: { gte: startOfDay, lt: endOfDay },
+        date: {
+          gte: new Date(appointmentDate.getTime() - MS_PER_DAY),
+          lte: new Date(appointmentDate.getTime() + MS_PER_DAY),
+        },
         status: { not: "CANCELLED" },
       },
-      select: { startMin: true, endMin: true },
+      select: { date: true, startMin: true, endMin: true, startsAt: true, endsAt: true },
     });
 
-    const slots = generateAvailabilitySlots({
+    /// P2: una cita activa sin instantes autoritativos no puede datarse y NO se descarta del
+    /// conjunto de ocupación: si se omitiera, la disponibilidad podría anunciar un slot que la
+    /// reserva —que falla cerrada ante esa misma fila— rechazaría. Se falla explícitamente hasta su
+    /// resolución manual.
+    const appointmentRanges = appointments.map((appt) => {
+      const instants = tryAppointmentInstants(appt);
+      if (!instants) {
+        throw new AppError(
+          "No hay disponibilidad: existe una cita sin instantes autoritativos que requiere resolución manual.",
+          409,
+        );
+      }
+      return instants;
+    });
+
+    /// D0-8: la disponibilidad se decide sobre instantes reales; los inicios/límites DST no
+    /// representables se descartan y el bloque se cierra ese día.
+    const generated = generateAvailabilitySlots({
       schedules,
-      appointments,
-      serviceDuration: durationMin,
+      appointments: appointmentRanges,
+      serviceDuration: service.durationMin,
+      resolveInstant: (minuteOfDay) =>
+        tryResolveZonedInstant(civil, minuteOfDay, timeZone),
+      localMinuteOf: (instant) => localMinutesOfDay(instant, timeZone),
     });
 
-    const isToday = startOfDay <= now && endOfDay > now;
-
-    if (isToday) {
-      const minutesSinceStart = Math.floor(
-        (now.getTime() - startOfDay.getTime()) / 60000,
-      );
-      return slots.filter((slot) => slot.startMin > minutesSinceStart);
+    if (civilKey === todayKey) {
+      const nowLocalMin = localMinutesOfDay(now, timeZone);
+      return generated.filter((slot) => slot.startMin > nowLocalMin);
     }
 
-    return slots;
+    return generated;
   }
 
   // -----------------------------
   // 🔒 Helpers privados
   // -----------------------------
 
+  /// Lee la zona horaria del profesional dentro de la transacción de reserva. Sin zona configurada,
+  /// la reserva falla explícitamente (D0-1): nunca se asume UTC ni la zona del host.
+  private static async resolveProfileTimeZone(
+    db: Db,
+    professionalProfileId: number,
+  ): Promise<string> {
+    const profile = await db.professionalProfile.findUnique({
+      where: { id: professionalProfileId },
+      select: { timeZone: true },
+    });
+
+    const timeZone = profile?.timeZone ?? null;
+    if (!timeZone) {
+      throw new AppError(
+        "El profesional aún no ha configurado su zona horaria; no es posible reservar.",
+        409,
+      );
+    }
+    return timeZone;
+  }
+
+  /// Descompone la fecha civil validando que sea un día de calendario real.
+  private static parseCivilDateOrThrow(date: string): CivilDate {
+    try {
+      return parseCivilDate(date);
+    } catch (err) {
+      if (err instanceof InvalidCivilDateError) {
+        throw new AppError("Fecha inválida", 400);
+      }
+      throw err;
+    }
+  }
+
+  /// Resuelve los instantes autoritativos de una reserva a partir de la fecha civil y la zona.
+  ///
+  /// `startsAt` es el instante real del inicio; `endsAt` es el fin por **tiempo transcurrido**
+  /// (D0-8), por lo que cruza correctamente un cambio DST. `endMin` es el **minuto local real** del
+  /// fin en la misma fecha civil del inicio (P1); si el fin cae en el día civil siguiente, `endMin`
+  /// resulta menor que `startMin` (señal de cruce de medianoche). `startsAt`/`endsAt` son siempre
+  /// los valores autoritativos.
+  private static resolveReservationInstants(
+    civil: CivilDate,
+    startMin: number,
+    durationMin: number,
+    timeZone: string,
+  ): { startMin: number; endMin: number; startsAt: Date; endsAt: Date } {
+    let startsAt: Date;
+    try {
+      startsAt = resolveZonedInstant(civil, startMin, timeZone);
+    } catch (err) {
+      if (
+        err instanceof NonexistentLocalTimeError ||
+        err instanceof AmbiguousLocalTimeError
+      ) {
+        throw new AppError(
+          "La hora de inicio solicitada no es representable de forma única en la zona del profesional (transición DST).",
+          409,
+        );
+      }
+      throw err;
+    }
+
+    const endsAt = new Date(startsAt.getTime() + durationMin * MINUTES_PER_HOUR * 1000);
+    const endMin = localMinutesOfDay(endsAt, timeZone);
+    return { startMin, endMin, startsAt, endsAt };
+  }
+
+  /// D0-8: la duración es tiempo transcurrido, por lo que la reserva se valida contra los
+  /// **límites reales** del bloque (instantes), no contra minutos locales nominales. Un bloque cuyo
+  /// límite no es representable de forma única (DST) se considera cerrado ese día.
   private static async validateSchedule(
     professionalProfileId: number,
-    date: Date,
-    startMin: number,
-    endMin: number,
+    civil: CivilDate,
+    timeZone: string,
+    startsAt: Date,
+    endsAt: Date,
     db: Db = prisma,
   ) {
-    const dayOfWeek = date.getUTCDay() === 0 ? 7 : date.getUTCDay();
-    const schedule = await db.schedule.findFirst({
+    // D0-2: día de la semana ISO 1=lunes … 7=domingo derivado de la fecha civil.
+    const dayOfWeek = toIsoWeekday(civil);
+    const schedules = await db.schedule.findMany({
       where: {
         profileId: professionalProfileId,
         dayOfWeek,
-        startMin: { lte: startMin },
-        endMin: { gte: endMin },
         isActive: true,
       },
     });
-    if (!schedule) throw new Error("Fuera de horario");
+
+    const startsAtMs = startsAt.getTime();
+    const endsAtMs = endsAt.getTime();
+
+    const fits = schedules.some((schedule) => {
+      const blockStart = tryResolveZonedInstant(civil, schedule.startMin, timeZone);
+      const blockEnd = tryResolveZonedInstant(civil, schedule.endMin, timeZone);
+      if (!blockStart || !blockEnd) return false;
+      return startsAtMs >= blockStart.getTime() && endsAtMs <= blockEnd.getTime();
+    });
+
+    if (!fits) throw new AppError("Fuera de horario", 409);
   }
 
+  /// P1: el solapamiento se decide con los **instantes reales** (`startsAt`/`endsAt`), nunca con
+  /// minutos locales: una reserva cuya duración cruza una transición DST no puede colarse junto a
+  /// otra cuyos instantes se solapan. Se consulta una ventana de ±1 día para capturar citas cuya
+  /// fecha civil difiere pero cuyo intervalo real sí solapa (p. ej. cruce de medianoche).
+  ///
+  /// D0-3: la consulta filtra solo por `professionalProfileId` (agenda **global** del perfil), no
+  /// por tenant/afiliación. Dos citas del mismo profesional en clínicas distintas no pueden
+  /// solaparse: el profesional compite por su tiempo globalmente, sin importar el tenant de origen.
   private static async validateOverlap(
     professionalProfileId: number,
-    date: Date,
-    startMin: number,
-    endMin: number,
+    appointmentDate: Date,
+    startsAt: Date,
+    endsAt: Date,
     db: Db = prisma,
   ) {
-    const overlap = await db.appointment.findFirst({
+    const candidates = await db.appointment.findMany({
       where: {
         professionalProfileId,
-        date,
+        date: {
+          gte: new Date(appointmentDate.getTime() - MS_PER_DAY),
+          lte: new Date(appointmentDate.getTime() + MS_PER_DAY),
+        },
         status: { not: "CANCELLED" },
-        AND: [{ startMin: { lt: endMin } }, { endMin: { gt: startMin } }],
       },
+      select: { date: true, startMin: true, endMin: true, startsAt: true, endsAt: true },
     });
-    if (overlap) throw new Error("Horario ocupado");
+
+    const startsAtMs = startsAt.getTime();
+    const endsAtMs = endsAt.getTime();
+
+    for (const candidate of candidates) {
+      const instants = tryAppointmentInstants(candidate);
+
+      /// P2: una fila irresoluble no puede datarse y NO se asume libre (fail-closed): se rechaza la
+      /// reserva en lugar de arriesgar un solapamiento real. Requiere resolución manual.
+      if (!instants) {
+        console.warn(
+          `[Appointments] No se pudo datar una cita del profesional ${professionalProfileId}; ` +
+            `se rechaza la reserva para no arriesgar un solapamiento.`,
+        );
+        throw new AppError("Horario ocupado", 409);
+      }
+
+      if (
+        instants.startsAt.getTime() < endsAtMs &&
+        instants.endsAt.getTime() > startsAtMs
+      ) {
+        throw new AppError("Horario ocupado", 409);
+      }
+    }
   }
 
   // Mapper común a DTO

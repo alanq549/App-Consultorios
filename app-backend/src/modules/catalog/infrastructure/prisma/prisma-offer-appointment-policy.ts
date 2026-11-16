@@ -6,7 +6,7 @@
 /// reutiliza la aritmética UTC canónica compartida (`@/shared/time/appointment-datetime`).
 
 import { TransactionContext } from "@/shared/types/transaction-context";
-import { buildUTCDate } from "@/shared/time/appointment-datetime";
+import { tryAppointmentInstants } from "@/shared/time/appointment-datetime";
 import { OfferAppointmentPolicyPort } from "../../application/ports/offer-appointment-policy.port";
 import { extractPrismaClient } from "./prisma-transaction-context";
 
@@ -27,13 +27,22 @@ export class PrismaOfferAppointmentPolicy implements OfferAppointmentPolicyPort 
     const db = extractPrismaClient(txContext);
     const appointments = await db.appointment.findMany({
       where: { serviceId, status: { in: ["PENDING", "CONFIRMED"] } },
-      select: { date: true, endMin: true },
+      select: { date: true, startMin: true, endMin: true, startsAt: true, endsAt: true },
     });
 
-    return appointments.some(
-      (appointment) =>
-        buildUTCDate(appointment.date, appointment.endMin).getTime() >
-        now.getTime(),
-    );
+    return appointments.some((appointment) => {
+      const instants = tryAppointmentInstants(appointment);
+
+      /// P2: una fila irresoluble no puede datarse; se considera bloqueante (fail-closed) para no
+      /// desactivar una oferta que podría tener citas futuras sin resolver.
+      if (!instants) {
+        console.warn(
+          `[Catalog] Se trató como bloqueante una cita del servicio ${serviceId} sin instantes autoritativos.`,
+        );
+        return true;
+      }
+
+      return instants.endsAt.getTime() > now.getTime();
+    });
   }
 }

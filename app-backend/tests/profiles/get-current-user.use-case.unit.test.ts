@@ -119,6 +119,7 @@ describe("GetCurrentUserUseCase (Misión 1 - Fase 4)", () => {
       phone: "0987654321",
       avatar: "/avatars/maria.png",
       description: "Cirujana experta",
+      timeZone: null,
       ratingAvg: 4.8,
       ratingCount: 15,
       verificationStatus: "APPROVED",

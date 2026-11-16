@@ -75,6 +75,16 @@ export function createProfessionalProfileRouter(
   );
 
   // --------------------
+  // Zona horaria del titular (D0-9): solo el propio PROFESSIONAL.
+  // --------------------
+  router.put(
+    "/me/time-zone",
+    authMiddleware,
+    requireRole("PROFESSIONAL"),
+    ProfessionalProfileController.setTimeZone,
+  );
+
+  // --------------------
   // Elegibilidad Profesional (Catalog)
   // --------------------
   router.patch(

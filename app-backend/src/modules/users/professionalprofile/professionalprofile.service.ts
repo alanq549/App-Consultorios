@@ -7,9 +7,11 @@ import {
   CreateCertificateDTO,
   CreateSocialLinkDTO,
   UpdateSocialLinkDTO,
+  SetProfessionalTimeZoneDTO,
 } from "./professionalprofile.dto";
 import { PrismaProfessionalProfileRepository } from "@/modules/profiles/infrastructure/prisma/prisma-professional-profile-repository";
 import { UpdateProfessionalProfileUseCase } from "@/modules/profiles/application/use-cases/update-professional-profile.use-case";
+import { SetProfessionalTimeZoneUseCase } from "@/modules/profiles/application/use-cases/set-professional-time-zone.use-case";
 import {
   ProfessionalProfileNotFoundError,
   CertificateNotFoundError,
@@ -20,6 +22,9 @@ import {
 const professionalProfileRepo = new PrismaProfessionalProfileRepository();
 const updateProfessionalProfileUseCase =
   new UpdateProfessionalProfileUseCase(professionalProfileRepo);
+const setProfessionalTimeZoneUseCase = new SetProfessionalTimeZoneUseCase(
+  professionalProfileRepo,
+);
 
 export class ProfessionalProfileService {
   static async findByUserId(userId: number) {
@@ -37,6 +42,13 @@ export class ProfessionalProfileService {
       name: data.name,
       lastName: data.lastName,
       phone: data.phone,
+    });
+  }
+
+  /// Fijar/cambiar la zona horaria (flujo dedicado D0-9, solo titular PROFESSIONAL).
+  static async setTimeZone(userId: number, data: SetProfessionalTimeZoneDTO) {
+    return setProfessionalTimeZoneUseCase.execute(userId, {
+      timeZone: data.timeZone,
     });
   }
 

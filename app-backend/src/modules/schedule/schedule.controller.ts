@@ -1,30 +1,25 @@
 // src/modules/schedule/schedule.controller.ts
+/// Controlador de compatibilidad del módulo `schedule` (legacy) sobre el contexto Scheduling.
+///
+/// No resuelve el perfil ni toca Prisma: delega en los casos de uso, pasando el `userId` autenticado
+/// (el perfil se deriva de la sesión, nunca del `Schedule` objetivo). Los errores de dominio de
+/// Scheduling se traducen al contrato HTTP con `mapScheduleErrorToHttp` (404 uniforme de ownership,
+/// 409 de solapamiento/cobertura, 400 de rango inválido).
 import { Request, Response, NextFunction } from "express";
-import prisma from "@/shared/database/prisma";
 import { ScheduleService } from "./schedule.service";
 import { CreateScheduleSchema, UpdateScheduleSchema } from "./schedule.dto";
+import { mapScheduleErrorToHttp } from "@/modules/scheduling/http/schedule-error-mapper";
 
 export class ScheduleController {
   static async create(req: Request, res: Response, next: NextFunction) {
     try {
-      const professionalProfile = await prisma.professionalProfile.findUnique({
-        where: { userId: req.user!.id },
-      });
-
-      if (!professionalProfile) {
-        throw new Error("Perfil profesional no existe");
-      }
-
       const data = CreateScheduleSchema.parse(req.body);
 
-      const schedule = await ScheduleService.create(
-        professionalProfile.id,
-        data,
-      );
+      const schedule = await ScheduleService.create(req.user!.id, data);
 
       res.status(201).json(schedule);
     } catch (err) {
-      next(err);
+      next(mapScheduleErrorToHttp(err));
     }
   }
 
@@ -51,33 +46,20 @@ export class ScheduleController {
 
       return res.json(schedules);
     } catch (err) {
-      next(err);
+      next(mapScheduleErrorToHttp(err));
     }
   }
 
   static async update(req: Request, res: Response, next: NextFunction) {
     try {
       const id = Number(req.params.id);
-
-      const professionalProfile = await prisma.professionalProfile.findUnique({
-        where: { userId: req.user!.id },
-      });
-
-      if (!professionalProfile) {
-        throw new Error("Perfil profesional no existe");
-      }
-
       const data = UpdateScheduleSchema.parse(req.body);
 
-      const schedule = await ScheduleService.update(
-        id,
-        professionalProfile.id,
-        data,
-      );
+      const schedule = await ScheduleService.update(req.user!.id, id, data);
 
       res.json(schedule);
     } catch (err) {
-      next(err);
+      next(mapScheduleErrorToHttp(err));
     }
   }
 
@@ -85,19 +67,11 @@ export class ScheduleController {
     try {
       const id = Number(req.params.id);
 
-      const professionalProfile = await prisma.professionalProfile.findUnique({
-        where: { userId: req.user!.id },
-      });
-
-      if (!professionalProfile) {
-        throw new Error("Perfil profesional no existe");
-      }
-
-      await ScheduleService.remove(id, professionalProfile.id);
+      await ScheduleService.remove(req.user!.id, id);
 
       res.status(204).send();
     } catch (err) {
-      next(err);
+      next(mapScheduleErrorToHttp(err));
     }
   }
 }

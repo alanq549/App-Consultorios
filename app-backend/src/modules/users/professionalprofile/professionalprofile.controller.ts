@@ -6,6 +6,7 @@ import {
   CreateCertificateSchema,
   CreateSocialLinkSchema,
   GetProfessionalProfileParamsSchema,
+  SetProfessionalTimeZoneSchema,
   SocialLinkParamsSchema,
   UpdateSocialLinkSchema,
 } from "./professionalprofile.dto";
@@ -88,6 +89,26 @@ export class ProfessionalProfileController {
       res.status(201).json(socialLink);
     } catch (err) {
       next(err);
+    }
+  }
+
+  // Fijar/cambiar la zona horaria del titular (flujo dedicado D0-9)
+  static async setTimeZone(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const data = SetProfessionalTimeZoneSchema.parse(req.body);
+
+      const result = await ProfessionalProfileService.setTimeZone(
+        req.user!.id,
+        data,
+      );
+
+      return res.json(result);
+    } catch (err) {
+      next(mapProfileErrorToHttp(err));
     }
   }
 
