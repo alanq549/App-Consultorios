@@ -17,6 +17,7 @@ import { isAppointmentOverlapViolation } from "./appointment-overlap-error";
 import { NotificationService } from "../notifications/notifications.service";
 import type { BookableService, CatalogReader } from "@/modules/catalog";
 import type { AvailabilityQuery, AvailabilitySlot } from "@/modules/scheduling";
+import { isBlockAlignedStart } from "@/modules/scheduling";
 import { tryAppointmentInstants } from "@/shared/time/appointment-datetime";
 import {
   CivilDate,
@@ -140,6 +141,7 @@ export class AppointmentService {
         data.professionalProfileId,
         civil,
         timeZone,
+        startMin,
         startsAt,
         endsAt,
         db,
@@ -277,6 +279,7 @@ export class AppointmentService {
         professionalProfileId,
         civil,
         timeZone,
+        startMin,
         startsAt,
         endsAt,
         db,
@@ -690,10 +693,17 @@ export class AppointmentService {
   /// D0-8: la duración es tiempo transcurrido, por lo que la reserva se valida contra los
   /// **límites reales** del bloque (instantes), no contra minutos locales nominales. Un bloque cuyo
   /// límite no es representable de forma única (DST) se considera cerrado ese día.
+  ///
+  /// D0-4/D0-7: además del encaje en los límites, el inicio solicitado debe ser un inicio de slot de
+  /// la agenda —alineado al **inicio del bloque** en pasos de 15 min—, exactamente la convención que
+  /// usa la disponibilidad. Se aplica en la validación de dominio (no solo en el DTO) para que
+  /// ninguna ruta de reserva, incluida la de invitado, entre en una hora que la disponibilidad no
+  /// ofrece.
   private static async validateSchedule(
     professionalProfileId: number,
     civil: CivilDate,
     timeZone: string,
+    startMin: number,
     startsAt: Date,
     endsAt: Date,
     db: Db = prisma,
@@ -715,7 +725,11 @@ export class AppointmentService {
       const blockStart = tryResolveZonedInstant(civil, schedule.startMin, timeZone);
       const blockEnd = tryResolveZonedInstant(civil, schedule.endMin, timeZone);
       if (!blockStart || !blockEnd) return false;
-      return startsAtMs >= blockStart.getTime() && endsAtMs <= blockEnd.getTime();
+      return (
+        isBlockAlignedStart(schedule.startMin, startMin) &&
+        startsAtMs >= blockStart.getTime() &&
+        endsAtMs <= blockEnd.getTime()
+      );
     });
 
     if (!fits) throw new AppError("Fuera de horario", 409);

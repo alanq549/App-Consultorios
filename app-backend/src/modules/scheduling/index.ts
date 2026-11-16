@@ -60,6 +60,7 @@ export type {
 
 export {
   generateAvailabilitySlots,
+  isBlockAlignedStart,
 } from "./domain/slot-policy";
 
 export type {

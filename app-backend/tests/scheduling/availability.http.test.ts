@@ -62,6 +62,7 @@ describe("Disponibilidad — contrato HTTP público (Misión 4)", () => {
   let dateBase: string;
   let datePending: string;
   let dateRevalidate: string;
+  let dateOffGrid: string;
 
   const userIds: number[] = [];
   const profileIds: number[] = [];
@@ -82,6 +83,7 @@ describe("Disponibilidad — contrato HTTP público (Misión 4)", () => {
     dateBase = futureDate(now, 7);
     datePending = futureDate(now, 11);
     dateRevalidate = futureDate(now, 15);
+    dateOffGrid = futureDate(now, 19);
 
     tenantId = (
       await prisma.tenant.create({
@@ -326,5 +328,69 @@ describe("Disponibilidad — contrato HTTP público (Misión 4)", () => {
       },
     });
     expect(persisted).toBe(1);
+  });
+
+  it("rechaza un inicio de invitado no alineado al slot de la agenda (aunque quepa en el bloque)", async () => {
+    // 09:30 local: inicio ofrecido por la disponibilidad (bloque 09:00–11:00, paso de 15).
+    const alignedStart = 570;
+    // 09:31 local: cae dentro del bloque y cabría con la duración, pero NO es un inicio ofrecido.
+    // El DTO de invitado no alinea los slots, así que la validación de dominio debe rechazarlo.
+    const offGridStart = 571;
+
+    const alignedEmail = `disp-guest-aligned-${suffix}@test.invalid`;
+    const offGridEmail = `disp-guest-offgrid-${suffix}@test.invalid`;
+    guestEmails.push(alignedEmail, offGridEmail);
+
+    // Control positivo: un inicio alineado de la misma fecha sí se reserva.
+    const aligned = await request(app)
+      .post("/api/appointments/create-guest")
+      .set(TENANT_HEADER, String(tenantId))
+      .send({
+        professionalProfileId: profileId,
+        serviceId: service30,
+        date: dateOffGrid,
+        startMin: alignedStart,
+        guestName: "Invitado alineado",
+        guestEmail: alignedEmail,
+      });
+    expect(aligned.status).toBe(201);
+
+    const offGrid = await request(app)
+      .post("/api/appointments/create-guest")
+      .set(TENANT_HEADER, String(tenantId))
+      .send({
+        professionalProfileId: profileId,
+        serviceId: service30,
+        date: dateOffGrid,
+        startMin: offGridStart,
+        guestName: "Invitado fuera de slot",
+        guestEmail: offGridEmail,
+      });
+    expect(offGrid.status).toBe(409);
+
+    const persisted = await prisma.appointment.count({
+      where: {
+        professionalProfileId: profileId,
+        date: new Date(`${dateOffGrid}T00:00:00.000Z`),
+        startMin: offGridStart,
+      },
+    });
+    expect(persisted).toBe(0);
+  });
+
+  it("rechaza un inicio de invitado no entero (contrato de entrada)", async () => {
+    const response = await request(app)
+      .post("/api/appointments/create-guest")
+      .set(TENANT_HEADER, String(tenantId))
+      .send({
+        professionalProfileId: profileId,
+        serviceId: service30,
+        date: dateOffGrid,
+        startMin: 570.5,
+        guestName: "Invitado fraccionario",
+        guestEmail: `disp-guest-frac-${suffix}@test.invalid`,
+      });
+
+    expect(response.status).toBe(400);
   });
 });

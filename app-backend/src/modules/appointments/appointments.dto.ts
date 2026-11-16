@@ -72,7 +72,7 @@ export const CreateGuestAppointmentSchema = z.object({
   professionalProfileId: z.number().int(),
   serviceId: z.number().int(),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), // YYYY-MM-DD
-  startMin: z.number().min(0).max(1440),
+  startMin: z.number().int().min(0).max(1440),
   notes: z.string().optional(),
   guestName: z.string(),
   guestEmail: z.string().email().optional(),

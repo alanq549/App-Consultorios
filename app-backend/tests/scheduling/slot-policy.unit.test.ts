@@ -7,7 +7,10 @@
 /// concatenación de bloques. Las transiciones DST se cubren en `availability-dst.unit.test.ts`.
 
 import { describe, it, expect } from "vitest";
-import { generateAvailabilitySlots } from "@/modules/scheduling";
+import {
+  generateAvailabilitySlots,
+  isBlockAlignedStart,
+} from "@/modules/scheduling";
 import {
   localMinutesOfDay,
   tryResolveZonedInstant,
@@ -134,5 +137,23 @@ describe("Política de slots de disponibilidad (D0-7)", () => {
     });
 
     expect(result).toEqual([]);
+  });
+});
+
+describe("Alineación de inicio de slot (D0-7)", () => {
+  it("acepta inicios alcanzables desde el inicio del bloque en pasos de 15 min", () => {
+    // Bloque 09:00–11:00 (540): 540, 555, 570 … siempre alineados.
+    expect(isBlockAlignedStart(540, 540)).toBe(true);
+    expect(isBlockAlignedStart(540, 555)).toBe(true);
+    expect(isBlockAlignedStart(540, 660)).toBe(true);
+  });
+
+  it("rechaza inicios que no son múltiplos del incremento respecto del inicio del bloque", () => {
+    // 09:30 (570) es válido; 09:31 (571) y 09:15 (555) no lo son desde un bloque 09:05.
+    expect(isBlockAlignedStart(540, 571)).toBe(false);
+    // La alineación se ancla al inicio del bloque, no a la medianoche: con inicio 545 (09:05),
+    // 555 (09:15, múltiplo de 15 desde medianoche) NO es un slot válido, pero 560 (09:20) sí.
+    expect(isBlockAlignedStart(545, 555)).toBe(false);
+    expect(isBlockAlignedStart(545, 560)).toBe(true);
   });
 });

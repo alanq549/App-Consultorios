@@ -2,7 +2,7 @@
 
 ## Estado
 
-**`IMPLEMENTADA / PENDIENTE DE REVISIÓN INDEPENDIENTE` — 2026-11-15.** El cálculo de slots se separó de la reserva y vive en el contexto Scheduling (`domain/slot-policy.ts` + `application/use-cases/get-availability.use-case.ts`), con puertos explícitos hacia Catalog, Profiles y Appointments. La política D0-7 (incremento 15 min, buffers 0, lead time 0, estados no-`CANCELLED` ocupan, duración completa) y la semántica temporal D0-1/D0-8 (instantes reales, límites DST) están implementadas y cubiertas por pruebas. Evidencia al final del documento.
+**`P2 CORREGIDO / PENDIENTE DE RE-REVISIÓN INDEPENDIENTE` — 2026-11-15.** El cálculo de slots se separó de la reserva y vive en el contexto Scheduling (`domain/slot-policy.ts` + `application/use-cases/get-availability.use-case.ts`), con puertos explícitos hacia Catalog, Profiles y Appointments. La política D0-7 (incremento 15 min, buffers 0, lead time 0, estados no-`CANCELLED` ocupan, duración completa) y la semántica temporal D0-1/D0-8 (instantes reales, límites DST) están implementadas y cubiertas por pruebas. La revisión independiente detectó un **P2** —la reserva de invitado no exigía alineación al slot— que quedó corregido (ver Evidencia). Falta la re-revisión formal.
 
 ## Objetivo
 
@@ -68,11 +68,21 @@ Separar el cálculo de slots de la reserva y asegurar que usa la misma agenda, z
 
 - `tests/scheduling/slot-policy.unit.test.ts` — 7 pruebas de la política pura (UTC, sin DST): incremento/alineación de 15 min desde el inicio del bloque, duración completa (sin slots parciales), buffers 0 (inicio adyacente al fin de una cita y descarte de solapados), distintas duraciones, extremos del día (bloque 00:00–24:00, `endMin` 0 al cruzar medianoche), concatenación de bloques y bloque más corto que la duración.
 - `tests/scheduling/get-availability.unit.test.ts` — 9 pruebas del caso de uso con dobles de puertos y reloj inyectable: 404 uniforme por oferta no reservable en el tenant, fallo explícito sin zona (D0-1), filtro por día ISO (domingo = 7), día concluido → `[]`, exclusión de inicios ya transcurridos "hoy" (incluido `== ahora`), ventana de citas de ±1 día, ocupación por instantes reales, uso de `durationMin` de la oferta y fallo cerrado ante cita no datable (P2).
-- `tests/scheduling/availability.http.test.ts` — 5 pruebas HTTP con DB real (base pública, fecha civil `UTC`): alineación de 15 min y duración completa, efecto de la duración de la oferta, ocupación por cita activa y liberación al cancelarla (D0-7), exclusión de inicios pasados para "hoy", y **revalidación atómica** (un slot mostrado deja de estar libre tras reservarlo y la segunda reserva del mismo inicio responde 409, con una sola cita persistida).
+- `tests/scheduling/availability.http.test.ts` — 7 pruebas HTTP con DB real (base pública, fecha civil `UTC`): alineación de 15 min y duración completa, efecto de la duración de la oferta, ocupación por cita activa y liberación al cancelarla (D0-7), exclusión de inicios pasados para "hoy", **revalidación atómica** (un slot mostrado deja de estar libre tras reservarlo y la segunda reserva del mismo inicio responde 409, con una sola cita persistida), y las dos de la corrección P2 (inicio de invitado no alineado → 409 sin persistir, con control positivo del inicio alineado; inicio no entero → 400).
 - Cobertura complementaria ya existente: DST puro (`tests/scheduling/availability-dst.unit.test.ts`, 4) y DST HTTP (`tests/appointments/appointment-dst.http.test.ts`, 3), aislamiento por tenant/oficio de la superficie de disponibilidad y 409 por cita irresoluble (`tests/appointments/appointments-tenancy.http.test.ts`).
+
+### Corrección P2 (revisión independiente, 2026-11-15)
+
+**Hallazgo:** `CreateGuestAppointmentSchema` admitía `startMin` **no entero** y **sin alineación**; la validación de dominio solo comprobaba que el intervalo cupiera en el bloque. Una reserva de invitado podía entrar, p. ej., a las 09:31 aunque la disponibilidad no ofreciera ese inicio.
+
+**Corrección:**
+
+- `domain/slot-policy.ts` — nueva función pura `isBlockAlignedStart(blockStartMin, startMin)` que fija la regla de alineación **anclada al inicio del bloque** (paso de 15 min), exactamente la convención que usa `generateAvailabilitySlots`. Se exporta por la frontera de Scheduling (D0-4: Scheduling es dueño de la política de slots).
+- `appointments.service.ts` — `validateSchedule` recibe ahora `startMin` y exige, además del encaje en los límites reales, `isBlockAlignedStart(schedule.startMin, startMin)`. La regla vive en la **validación de dominio** (409 "Fuera de horario"), de modo que ninguna ruta de reserva —incluida la de invitado— acepta un inicio que la disponibilidad no ofrece.
+- `appointments.dto.ts` — `CreateGuestAppointmentSchema.startMin` pasa a `z.number().int()` (un inicio fraccionario es 400 en el contrato de entrada).
 
 ### Comandos y resultados
 
 - `npx tsc --noEmit` → exit 0.
-- `npx vitest run` → **677/677** pruebas en **82 archivos** (Misión 3 cerró en 656; +21 pruebas de esta misión: 7 unit de política + 9 unit de caso de uso + 5 HTTP).
+- `npx vitest run` → **692/692** pruebas en **84 archivos**. Desglose: Misión 3 cerró en 656; Misión 4 aportó 21 pruebas (677 en 82 archivos); Misión 5 aportó 11 (688 en 84); la corrección P2 aportó 4 (2 unit de alineación + 2 HTTP de invitado).
 

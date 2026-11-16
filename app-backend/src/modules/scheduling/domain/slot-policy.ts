@@ -38,6 +38,18 @@ export interface AvailabilitySlot {
   endMin: number;
 }
 
+/// `true` si `startMin` es un inicio de slot válido del bloque, es decir, alcanzable desde el
+/// inicio del bloque en pasos de `SLOT_MINUTES` (D0-7). La alineación se ancla al **inicio del
+/// bloque** —no a la medianoche— para compartir exactamente la convención de
+/// `generateAvailabilitySlots`: la reserva revalida con esta misma función que el inicio solicitado
+/// es uno de los que la disponibilidad habría ofrecido.
+export function isBlockAlignedStart(
+  blockStartMin: number,
+  startMin: number,
+): boolean {
+  return (startMin - blockStartMin) % SLOT_MINUTES === 0;
+}
+
 /**
  * Genera slots disponibles para un día específico.
  *
