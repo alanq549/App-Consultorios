@@ -1,5 +1,9 @@
 # Misión 1 — Semántica temporal y migración
 
+## Estado
+
+**`APROBADA / CLOSED` — 2026-11-15.** Aprobada por el Code Reviewer sin hallazgos bloqueantes, tras cerrar tres rondas de observaciones (P1 de semántica DST en solapamientos; P2 de disponibilidad, fallback y cambio de zona). Evidencia de implementación al final del documento.
+
 ## Objetivo
 
 Implementar las decisiones de Misión 0 para fecha civil, timezone, límites diarios, DST y día de semana sin reinterpretar el pasado.
@@ -39,3 +43,34 @@ Implementar las decisiones de Misión 0 para fecha civil, timezone, límites dia
 - Domingo conserva el mismo día lógico en creación, disponibilidad y CRUD de Schedule.
 - Tests pasan bajo más de una zona del proceso y cubren días de 23/25 horas.
 - Dry-run explica cada dato existente cambiado, omitido o bloqueado; migración validada en staging.
+
+## Evidencia de implementación
+
+**Cierre:** 2026-11-15. Tres rondas de revisión (P1 DST en solapamientos; P2 disponibilidad, fallback y cambio de zona) resueltas. Sin hallazgos bloqueantes pendientes.
+
+### Núcleo temporal y migración
+
+- `src/shared/time/appointment-datetime.ts` — `appointmentInstants` lanza `UnresolvedAppointmentInstantError` en filas mixtas o no canónicas; `tryAppointmentInstants` devuelve `null`. El fallback UTC solo aplica a `date` a medianoche UTC con ambos instantes nulos (fail-closed) (P2).
+- `prisma/migrations/20261115100000_scheduling_time_zone_instants/migration.sql` — backfill restringido a filas canónicas (`WHERE "startsAt" IS NULL AND "date" = date_trunc('day', "date")`); `Appointment.timeZone`, `startsAt`, `endsAt @db.Timestamptz(3)`; `ProfessionalProfile.timeZone`.
+- `src/modules/appointments/availability.util.ts` — disponibilidad sobre instantes reales (`startsAt`/`endsAt`); `endMin = localMinuteOf(endInstant)`; solapamiento y límites por intervalos reales (`withinBlock`); iterador recorre todo inicio del bloque y delega la validez a los límites reales, cubriendo el día de 25 h (retroceso DST) (P1/P2).
+- `src/modules/appointments/appointments.service.ts` — `getAvailability` falla con 409 ante citas activas irresolubles (no las omite); `validateSchedule`/`validateOverlap` retornan 409; reserva serializa con el lock del perfil (P1/P2).
+
+### Cambio de zona (Profiles)
+
+- `src/modules/profiles/domain/profile-errors.ts` — `UnresolvedActiveAppointmentsError`.
+- `src/modules/profiles/application/use-cases/set-professional-time-zone.use-case.ts` — tras el lock, bloquea si hay citas activas irresolubles antes de contar las datables; transacción completa lock → consulta → update.
+- `src/modules/profiles/application/ports/professional-time-zone-repository.port.ts` y `src/modules/profiles/infrastructure/prisma/prisma-professional-profile-repository.ts` — `countUnresolvedActiveAppointments`; fallback de `countActiveAppointmentsEndingAfter` condicionado a filas canónicas (sin `COALESCE` indiscriminado) (P2).
+
+### Pruebas
+
+- `tests/scheduling/availability-dst.unit.test.ts` — incluye el inicio cuya duración cruza el retroceso DST (día de 25 h).
+- `tests/appointments/appointment-dst.http.test.ts` — exige 409 exacto ante colisión/horario inválido.
+- `tests/appointments/appointments-tenancy.http.test.ts` — disponibilidad falla con 409 ante cita activa sin instantes autoritativos.
+- `tests/scheduling/appointment-reservation-concurrency.integration.test.ts` — serialización por lock real (`pg_blocking_pids`): dos reservas concurrentes del mismo slot → una persiste; reserva vs. cambio de zona serializadas.
+- `tests/profiles/set-professional-time-zone.integration.test.ts` — PostgreSQL: legacy canónica con fin futuro → `ProfessionalTimeZoneLockedError`; no canónica sin instantes e instantes mixtos → `UnresolvedActiveAppointmentsError`; sin citas activas → persiste el cambio.
+- `tests/profiles/set-professional-time-zone.use-case.unit.test.ts` — bloqueo por citas no reconciliadas sin escritura.
+
+### Comandos y resultados
+
+- `npx tsc --noEmit` → exit 0.
+- `npx vitest run` → **609/609** pruebas en **75 archivos** (secuencia: 594 → 602 → 604 → 609).
