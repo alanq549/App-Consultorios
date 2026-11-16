@@ -12,6 +12,8 @@
 /// - **Irresoluble** (instantes mixtos o fecha no canónica): no puede datarse y se conserva para que
 ///   la cobertura la trate de forma cerrada (fail-closed).
 
+import type { PrismaClient } from "@prisma/client";
+import prismaClient from "@/shared/database/prisma";
 import type { TransactionContext } from "@/shared/types/transaction-context";
 import { extractPrismaClientFromContext } from "@/shared/database/prisma-transaction-context";
 import { tryAppointmentInstants } from "@/shared/time/appointment-datetime";
@@ -24,6 +26,10 @@ import type {
 type Db = ReturnType<typeof extractPrismaClientFromContext>;
 
 export class PrismaActiveAppointmentReader implements ActiveAppointmentReader {
+  constructor(
+    private readonly prisma: Pick<PrismaClient, "appointment"> = prismaClient,
+  ) {}
+
   async listFutureActiveByProfile(
     profileId: number,
     at: Date,
@@ -61,6 +67,33 @@ export class PrismaActiveAppointmentReader implements ActiveAppointmentReader {
       if (!instants) return true;
 
       return instants.endsAt > at;
+    });
+  }
+
+  /// Proyección de ocupación para disponibilidad (Misión 4): todas las citas no canceladas cuya
+  /// fecha civil cae en `[from, to]`. La ventana la aporta el llamador (±1 día) para capturar citas
+  /// que cruzan medianoche y solapan por instantes reales (P1). Las filas no datables se devuelven
+  /// para que el cálculo falle de forma cerrada (P2).
+  async listOccupiedByProfileWindow(
+    profileId: number,
+    from: Date,
+    to: Date,
+  ): Promise<ActiveAppointmentView[]> {
+    return this.prisma.appointment.findMany({
+      where: {
+        professionalProfileId: profileId,
+        date: { gte: from, lte: to },
+        status: { not: "CANCELLED" },
+      },
+      select: {
+        id: true,
+        date: true,
+        startMin: true,
+        endMin: true,
+        startsAt: true,
+        endsAt: true,
+        timeZone: true,
+      },
     });
   }
 }

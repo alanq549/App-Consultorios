@@ -29,6 +29,10 @@ import { createAdminRouter } from "@/modules/admin/admin.routes";
 import { createProfessionalProfileRouter } from "@/modules/users/professionalprofile/professionalprofile.routes";
 import { AuthService } from "@/modules/auth/auth.service";
 import { AppointmentService } from "@/modules/appointments/appointments.service";
+import { GetAvailabilityUseCase } from "@/modules/scheduling";
+import { PrismaActiveAppointmentReader } from "@/modules/scheduling/infrastructure/prisma/prisma-active-appointment-reader";
+import { PrismaProfessionalTimeZoneReader } from "@/modules/scheduling/infrastructure/prisma/prisma-professional-time-zone-reader";
+import { PrismaScheduleReader } from "@/modules/scheduling/infrastructure/prisma/prisma-schedule-reader";
 
 // ── 1. Infraestructura de Profiles consumida por Catalog ─────────────────────
 const affiliationChecker = new PrismaActiveAffiliationChecker();
@@ -120,8 +124,19 @@ export const professionalProfileRouter = createProfessionalProfileRouter({
 // ── 4. Inyección de dependencias desde Composition Root hacia módulos de negocio
 AuthService.injectDependencies({ catalogTaxonomy: catalogTaxonomyService });
 
+/// Disponibilidad (Fase 6, Misión 4): el cálculo vive en Scheduling —dueño de la agenda y de la
+/// política de slots (D0-4)— y se ensambla con el contrato de lectura reservable de Catalog y los
+/// adaptadores Prisma de agenda, zona del profesional y citas. Appointments solo expone la ruta.
+const getAvailability = new GetAvailabilityUseCase({
+  catalogReader: catalogContainer.catalogReader,
+  timeZones: new PrismaProfessionalTimeZoneReader(),
+  schedules: new PrismaScheduleReader(),
+  appointments: new PrismaActiveAppointmentReader(),
+});
+
 // Appointments consume el contrato `CatalogReader` de Catalog (Misión 5): lectura reservable
 // tipada y tenant-aware, sin importar el repositorio Prisma ni las tablas del catálogo.
 AppointmentService.injectDependencies({
   catalogReader: catalogContainer.catalogReader,
+  availability: getAvailability,
 });

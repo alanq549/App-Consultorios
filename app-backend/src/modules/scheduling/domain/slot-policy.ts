@@ -1,30 +1,42 @@
-// src/modules/appointments/availability.util.ts
-//
-// Cálculo puro de disponibilidad (D0-4/D0-7/D0-8).
-//
-// La decisión de disponibilidad se toma sobre **instantes reales**, nunca sobre minutos locales:
-// cada inicio candidato se resuelve a su instante UTC (`resolveInstant`) y su fin es
-// `inicio + duración` como tiempo transcurrido. El intervalo real completo debe quedar dentro de los
-// límites REALES del bloque y no solaparse con ninguna cita por sus instantes (P1).
+/// ARCHIVO: src/modules/scheduling/domain/slot-policy.ts
+/// Política pura de slots de disponibilidad (Fase 6, Misión 4 — D0-4/D0-7/D0-8).
+///
+/// Scheduling es dueño de la política de slots (D0-4): este módulo concentra la semántica observable
+/// de la proyección de disponibilidad, de manera que el cálculo y su revalidación en la reserva
+/// compartan la misma convención temporal. Es una función pura: no conoce Prisma, HTTP ni la zona
+/// del proceso; recibe los resolutores de instantes/locales por inyección.
+///
+/// La decisión se toma sobre **instantes reales**, nunca sobre minutos locales: cada inicio
+/// candidato se resuelve a su instante UTC (`resolveInstant`) y su fin es `inicio + duración` como
+/// tiempo transcurrido. El intervalo real completo debe quedar dentro de los límites REALES del
+/// bloque y no solaparse con ninguna cita por sus instantes.
+///
+/// Política aprobada (D0-7): incremento de 15 min desde el inicio del bloque, buffers 0, sin máximo
+/// de anticipación, todos los estados distintos de `CANCELLED` ocupan y duración completa (sin
+/// slots parciales).
 
-const SLOT_MINUTES = 15;
+import { SLOT_MINUTES } from "./schedule-block";
+
 const MINUTES_PER_HOUR = 60;
 
-type Schedule = {
+/// Bloque de agenda del día (minutos locales).
+export interface SlotBlock {
   startMin: number;
   endMin: number;
-};
+}
 
-/// Cita con su intervalo de instantes autoritativos (`startsAt`/`endsAt`).
-type Appointment = {
+/// Cita ocupante con su intervalo de instantes autoritativos (`startsAt`/`endsAt`).
+export interface OccupiedInterval {
   startsAt: Date;
   endsAt: Date;
-};
+}
 
-type Slot = {
+/// Slot ofrecido: inicio y fin como minutos locales del día en la zona del profesional. Cuando el
+/// fin cruza una transición DST, `endMin` es el minuto local **real** del fin.
+export interface AvailabilitySlot {
   startMin: number;
   endMin: number;
-};
+}
 
 /**
  * Genera slots disponibles para un día específico.
@@ -36,16 +48,16 @@ type Slot = {
  *   para reportar el fin real del slot cuando la duración cruza una transición DST.
  */
 export function generateAvailabilitySlots(params: {
-  schedules: Schedule[]; // horarios del profesional para ese día (minutos locales)
-  appointments: Appointment[]; // citas ya existentes (no canceladas), con instantes reales
+  schedules: SlotBlock[]; // horarios del profesional para ese día (minutos locales)
+  appointments: OccupiedInterval[]; // citas ya existentes (no canceladas), con instantes reales
   serviceDuration: number; // duración del servicio
   resolveInstant: (minuteOfDay: number) => Date | null;
   localMinuteOf: (instant: Date) => number;
-}): Slot[] {
+}): AvailabilitySlot[] {
   const { schedules, appointments, serviceDuration, resolveInstant, localMinuteOf } =
     params;
 
-  const slots: Slot[] = [];
+  const slots: AvailabilitySlot[] = [];
   const durationMs = serviceDuration * MINUTES_PER_HOUR * 1000;
 
   for (const schedule of schedules) {

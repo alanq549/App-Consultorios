@@ -11,6 +11,7 @@ import {
   parseCivilDate,
   InvalidCivilDateError,
 } from "@/shared/time/zoned-datetime";
+import { mapScheduleErrorToHttp } from "@/modules/scheduling";
 
 export class AppointmentsController {
   // crear una cita
@@ -172,7 +173,9 @@ export class AppointmentsController {
 
       return res.json(slots);
     } catch (err) {
-      next(err);
+      /// El cálculo de disponibilidad vive en Scheduling (Misión 4); sus errores de dominio —zona
+      /// sin configurar o citas irresolubles— se traducen a HTTP antes del manejador global.
+      next(mapScheduleErrorToHttp(err));
     }
   }
 }

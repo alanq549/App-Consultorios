@@ -53,3 +53,25 @@ export class ScheduleOwnerNotFoundError extends ScheduleDomainError {
     super(message);
   }
 }
+
+/// No hay disponibilidad calculable: el profesional aún no ha configurado su zona horaria (D0-1).
+/// Sin zona no se ofrece disponibilidad ni se reserva; el `null` de la zona nunca se interpreta como
+/// una zona por defecto.
+export class AvailabilityTimeZoneUnavailableError extends ScheduleDomainError {
+  constructor(
+    message = "El profesional aún no ha configurado su zona horaria; no hay disponibilidad.",
+  ) {
+    super(message);
+  }
+}
+
+/// Hay citas activas cuyos instantes no pueden datarse (mixtos o fecha no canónica) y la proyección
+/// no puede decidir ocupación de forma segura. Se falla de forma cerrada (P2) en lugar de anunciar
+/// un slot que la reserva rechazaría.
+export class AvailabilityUnresolvedAppointmentError extends ScheduleDomainError {
+  constructor(
+    message = "No hay disponibilidad: existe una cita sin instantes autoritativos que requiere resolución manual.",
+  ) {
+    super(message);
+  }
+}

@@ -12,19 +12,17 @@ import {
   CreateAppointmentDTO,
   CreateGuestAppointmentDTO,
 } from "./appointments.dto";
-import { generateAvailabilitySlots } from "./availability.util";
 /* import { appointmentQueue } from "./appointment.worker"; */
 import { NotificationService } from "../notifications/notifications.service";
 import type { BookableService, CatalogReader } from "@/modules/catalog";
+import type { AvailabilityQuery, AvailabilitySlot } from "@/modules/scheduling";
 import { tryAppointmentInstants } from "@/shared/time/appointment-datetime";
 import {
   CivilDate,
   InvalidCivilDateError,
   NonexistentLocalTimeError,
   AmbiguousLocalTimeError,
-  civilDateInTimeZone,
   civilDateToUtcMidnight,
-  formatCivilDate,
   localMinutesOfDay,
   parseCivilDate,
   resolveZonedInstant,
@@ -47,6 +45,9 @@ type Db = ReturnType<typeof extractPrismaClientFromContext>;
 /// Appointments no importa el repositorio Prisma del catálogo: consume el contrato `CatalogReader`.
 export interface AppointmentServiceDependencies {
   catalogReader: CatalogReader;
+  /// Proyección de disponibilidad (Misión 4): el cálculo vive en Scheduling —dueño de la agenda y
+  /// de la política de slots (D0-4)—; Appointments solo lo expone en su ruta.
+  availability: AvailabilityQuery;
 }
 
 export class AppointmentService {
@@ -67,6 +68,17 @@ export class AppointmentService {
       );
     }
     return reader;
+  }
+
+  private static getAvailabilityQuery(): AvailabilityQuery {
+    const query = AppointmentService.dependencies?.availability;
+    if (!query) {
+      throw new Error(
+        "[AppointmentService] AvailabilityQuery no ha sido inyectado. " +
+          "Asegúrese de conectar las dependencias desde el composition root (src/app.wiring.ts).",
+      );
+    }
+    return query;
   }
 
   // Crear cita con clientProfile
@@ -577,105 +589,23 @@ export class AppointmentService {
 
   // Slots disponibles
   ///
-  /// Fase 6 (D0-1/D0-2/D0-8): la disponibilidad se calcula para la **fecha civil** solicitada en la
-  /// zona del profesional (nunca en la zona del proceso). El día lógico y los minutos locales salen
-  /// de la fecha civil; "hoy" se decide en la zona del profesional.
+  /// Fase 6 (Misión 4): el cálculo de disponibilidad vive en Scheduling —dueño de la agenda y de la
+  /// política de slots (D0-4)— y se consume por el contrato `AvailabilityQuery` (D0-1/D0-7/D0-8).
+  /// Appointments solo expone la ruta; el resultado es una proyección informativa que no reserva ni
+  /// retiene slots. `null` → 404 uniforme; los errores de dominio de Scheduling se traducen a HTTP
+  /// en el controlador.
   static async getAvailability(
     professionalProfileId: number,
     serviceId: number,
     civil: CivilDate,
     tenantId: number,
-  ) {
-    const catalogReader = AppointmentService.getCatalogReader();
-
-    // La disponibilidad solo se expone para una oferta reservable en el tenant seleccionado.
-    // `null` → 404 uniforme (profesional no afiliado, oferta inactiva/de otro profesional, etc.).
-    const service = await catalogReader.getBookableService(
-      serviceId,
+  ): Promise<AvailabilitySlot[] | null> {
+    return AppointmentService.getAvailabilityQuery().execute({
       professionalProfileId,
+      serviceId,
       tenantId,
-    );
-
-    if (!service) {
-      return null;
-    }
-
-    const profile = await prisma.professionalProfile.findUnique({
-      where: { id: professionalProfileId },
-      select: { timeZone: true },
+      civil,
     });
-    const timeZone = profile?.timeZone ?? null;
-
-    // Sin zona configurada no se ofrece disponibilidad (D0-1).
-    if (!timeZone) {
-      throw new AppError(
-        "El profesional aún no ha configurado su zona horaria; no hay disponibilidad.",
-        409,
-      );
-    }
-
-    const now = new Date();
-    const civilKey = formatCivilDate(civil);
-    const todayKey = formatCivilDate(civilDateInTimeZone(now, timeZone));
-
-    // Día ya concluido: nada que ofrecer.
-    if (civilKey < todayKey) return [];
-
-    const appointmentDate = civilDateToUtcMidnight(civil);
-    const dayOfWeek = toIsoWeekday(civil);
-
-    const schedules = await prisma.schedule.findMany({
-      where: { profileId: professionalProfileId, dayOfWeek, isActive: true },
-      select: { startMin: true, endMin: true },
-    });
-
-    /// P1: se leen también las citas del día anterior y posterior. Una cita puede cruzar medianoche
-    /// (su fecha civil difiere de la solicitada) y, sin embargo, sus instantes reales sí caen en el
-    /// rango; el solapamiento se decide por instantes, no por minutos locales.
-    const appointments = await prisma.appointment.findMany({
-      where: {
-        professionalProfileId,
-        date: {
-          gte: new Date(appointmentDate.getTime() - MS_PER_DAY),
-          lte: new Date(appointmentDate.getTime() + MS_PER_DAY),
-        },
-        status: { not: "CANCELLED" },
-      },
-      select: { date: true, startMin: true, endMin: true, startsAt: true, endsAt: true },
-    });
-
-    /// P2: una cita activa sin instantes autoritativos no puede datarse y NO se descarta del
-    /// conjunto de ocupación: si se omitiera, la disponibilidad podría anunciar un slot que la
-    /// reserva —que falla cerrada ante esa misma fila— rechazaría. Se falla explícitamente hasta su
-    /// resolución manual.
-    const appointmentRanges = appointments.map((appt) => {
-      const instants = tryAppointmentInstants(appt);
-      if (!instants) {
-        throw new AppError(
-          "No hay disponibilidad: existe una cita sin instantes autoritativos que requiere resolución manual.",
-          409,
-        );
-      }
-      return instants;
-    });
-
-    /// D0-8: la disponibilidad se decide sobre instantes reales; los inicios/límites DST no
-    /// representables se descartan y el bloque se cierra ese día.
-    const generated = generateAvailabilitySlots({
-      schedules,
-      appointments: appointmentRanges,
-      serviceDuration: service.durationMin,
-      resolveInstant: (minuteOfDay) =>
-        tryResolveZonedInstant(civil, minuteOfDay, timeZone),
-      localMinuteOf: (instant) => localMinutesOfDay(instant, timeZone),
-    });
-
-    if (civilKey === todayKey) {
-      const nowLocalMin = localMinutesOfDay(now, timeZone);
-      return generated.filter((slot) => slot.startMin > nowLocalMin);
-    }
-
-    return generated;
   }
 
   // -----------------------------

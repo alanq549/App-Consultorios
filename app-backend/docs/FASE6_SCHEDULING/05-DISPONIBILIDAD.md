@@ -1,5 +1,9 @@
 # Misión 4 — Cálculo de disponibilidad
 
+## Estado
+
+**`IMPLEMENTADA / PENDIENTE DE REVISIÓN INDEPENDIENTE` — 2026-11-15.** El cálculo de slots se separó de la reserva y vive en el contexto Scheduling (`domain/slot-policy.ts` + `application/use-cases/get-availability.use-case.ts`), con puertos explícitos hacia Catalog, Profiles y Appointments. La política D0-7 (incremento 15 min, buffers 0, lead time 0, estados no-`CANCELLED` ocupan, duración completa) y la semántica temporal D0-1/D0-8 (instantes reales, límites DST) están implementadas y cubiertas por pruebas. Evidencia al final del documento.
+
 ## Objetivo
 
 Separar el cálculo de slots de la reserva y asegurar que usa la misma agenda, zona, duración y criterios de ocupación.
@@ -29,3 +33,46 @@ Separar el cálculo de slots de la reserva y asegurar que usa la misma agenda, z
 - Domingo, extremos de día, DST, citas existentes y diferentes duraciones cubiertos.
 - La disponibilidad de tenant A no revela horario/ofertas no visibles en tenant B.
 - Prueba demuestra que un slot mostrado puede dejar de estar libre y la reserva revalida atómicamente.
+
+## Evidencia de implementación
+
+**Implementación:** 2026-11-15. **Pendiente de revisión independiente.**
+
+### Contexto Scheduling (`src/modules/scheduling/`)
+
+- `domain/slot-policy.ts` — política **pura** `generateAvailabilitySlots`: recibe los bloques del día, las citas ocupantes (intervalos autoritativos) y la duración de la oferta, más dos resolutores inyectados (`resolveInstant`, `localMinuteOf`) para no acoplarse a la zona del proceso. Itera **todo** inicio candidato (paso de 15 min) y decide sobre **instantes reales**: el intervalo completo `inicio → inicio + duración` debe quedar dentro de los límites reales del bloque (`withinBlock`) y no solaparse por instantes con ninguna cita (D0-4/D0-7/D0-8). El fin reportado (`endMin`) es el **minuto local real** del fin.
+- `domain/scheduling-errors.ts` — errores de dominio `AvailabilityTimeZoneUnavailableError` (sin zona configurada, D0-1) y `AvailabilityUnresolvedAppointmentError` (cita no datable, fail-closed P2).
+- `application/ports/professional-time-zone-reader.port.ts` — puerto `ProfessionalTimeZoneReader.findTimeZone(profileId)`; la zona pertenece a Profiles y Scheduling la consume sin acoplarse a su infraestructura.
+- `application/ports/active-appointment-reader.port.ts` — se añadió `listOccupiedByProfileWindow(profileId, from, to)`: citas **no `CANCELLED`** (D0-7) cuya fecha civil cae en `[from, to]` (±1 día, P1), incluidas las filas no datables para fallar cerrado (P2).
+- `application/use-cases/get-availability.use-case.ts` — orquestador `GetAvailabilityUseCase` (contrato `AvailabilityQuery`):
+  1. verifica la visibilidad por tenant vía `CatalogReader.getBookableService(serviceId, professionalId, tenantId)`; `null` → `null` → **404 uniforme**;
+  2. resuelve la zona del profesional; sin zona → `AvailabilityTimeZoneUnavailableError` (**409**);
+  3. día ya concluido (`civilKey < todayKey` en la zona) → `[]`;
+  4. filtra los bloques por día ISO y lee las citas ocupantes en la ventana ±1 día;
+  5. mapea cada cita con `tryAppointmentInstants`; si no puede datarse → `AvailabilityUnresolvedAppointmentError` (**409**);
+  6. genera los slots con la política pura;
+  7. si es "hoy", descarta los inicios `<= ahora` (D0-7).
+- `infrastructure/prisma/prisma-professional-time-zone-reader.ts` — adaptador Prisma de la zona IANA.
+- `infrastructure/prisma/prisma-active-appointment-reader.ts` — implementación del nuevo método de ocupación.
+- `http/schedule-error-mapper.ts` — `AvailabilityTimeZoneUnavailableError` y `AvailabilityUnresolvedAppointmentError` se traducen a **409**.
+- `index.ts` — la frontera pública expone el puerto de zona, la política pura, el caso de uso, los tipos y los nuevos errores.
+
+### Consumidores
+
+- `src/modules/appointments/appointments.service.ts` — `getAvailability` **delega** en el contrato `AvailabilityQuery` inyectado (`AppointmentServiceDependencies.availability`); ya no calcula slots ni conoce Prisma para la proyección.
+- `src/modules/appointments/appointments.controller.ts` — traduce los errores de dominio de Scheduling con `mapScheduleErrorToHttp` (404 uniforme con `null`, 409 de zona/irresoluble); el contrato HTTP de `GET /api/appointments/availability` se conserva.
+- `src/modules/appointments/availability.util.ts` — **eliminado** (migrado a `slot-policy.ts`).
+- `src/app.wiring.ts` — ensambla `GetAvailabilityUseCase` con `PrismaCatalogReader`, `PrismaProfessionalTimeZoneReader`, `PrismaScheduleReader` y `PrismaActiveAppointmentReader`.
+
+### Pruebas
+
+- `tests/scheduling/slot-policy.unit.test.ts` — 7 pruebas de la política pura (UTC, sin DST): incremento/alineación de 15 min desde el inicio del bloque, duración completa (sin slots parciales), buffers 0 (inicio adyacente al fin de una cita y descarte de solapados), distintas duraciones, extremos del día (bloque 00:00–24:00, `endMin` 0 al cruzar medianoche), concatenación de bloques y bloque más corto que la duración.
+- `tests/scheduling/get-availability.unit.test.ts` — 9 pruebas del caso de uso con dobles de puertos y reloj inyectable: 404 uniforme por oferta no reservable en el tenant, fallo explícito sin zona (D0-1), filtro por día ISO (domingo = 7), día concluido → `[]`, exclusión de inicios ya transcurridos "hoy" (incluido `== ahora`), ventana de citas de ±1 día, ocupación por instantes reales, uso de `durationMin` de la oferta y fallo cerrado ante cita no datable (P2).
+- `tests/scheduling/availability.http.test.ts` — 5 pruebas HTTP con DB real (base pública, fecha civil `UTC`): alineación de 15 min y duración completa, efecto de la duración de la oferta, ocupación por cita activa y liberación al cancelarla (D0-7), exclusión de inicios pasados para "hoy", y **revalidación atómica** (un slot mostrado deja de estar libre tras reservarlo y la segunda reserva del mismo inicio responde 409, con una sola cita persistida).
+- Cobertura complementaria ya existente: DST puro (`tests/scheduling/availability-dst.unit.test.ts`, 4) y DST HTTP (`tests/appointments/appointment-dst.http.test.ts`, 3), aislamiento por tenant/oficio de la superficie de disponibilidad y 409 por cita irresoluble (`tests/appointments/appointments-tenancy.http.test.ts`).
+
+### Comandos y resultados
+
+- `npx tsc --noEmit` → exit 0.
+- `npx vitest run` → **677/677** pruebas en **82 archivos** (Misión 3 cerró en 656; +21 pruebas de esta misión: 7 unit de política + 9 unit de caso de uso + 5 HTTP).
+

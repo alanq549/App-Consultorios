@@ -30,4 +30,16 @@ export interface ActiveAppointmentReader {
     at: Date,
     tx: TransactionContext,
   ): Promise<ActiveAppointmentView[]>;
+
+  /// Citas que **ocupan** la agenda del profesional para proyectar disponibilidad: todas las que no
+  /// están `CANCELLED` (D0-7) y cuya fecha civil cae en `[from, to]` inclusive. La ventana abarca
+  /// ±1 día alrededor de la fecha solicitada porque una cita puede cruzar medianoche y aun así
+  /// solapar por instantes reales (P1). Se devuelven también las filas no datables (instantes mixtos
+  /// o fecha no canónica) para que el cálculo falle de forma cerrada (P2). La consulta es por
+  /// profesional (agenda global, D0-3), nunca por tenant.
+  listOccupiedByProfileWindow(
+    profileId: number,
+    from: Date,
+    to: Date,
+  ): Promise<ActiveAppointmentView[]>;
 }

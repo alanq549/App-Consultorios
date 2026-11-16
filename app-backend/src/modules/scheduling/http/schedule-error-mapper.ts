@@ -9,6 +9,8 @@ import {
   ScheduleOverlapError,
   ScheduleCoverageError,
   InvalidScheduleRangeError,
+  AvailabilityTimeZoneUnavailableError,
+  AvailabilityUnresolvedAppointmentError,
 } from "../domain/scheduling-errors";
 
 export function mapScheduleErrorToHttp(error: unknown): Error {
@@ -27,6 +29,14 @@ export function mapScheduleErrorToHttp(error: unknown): Error {
 
   /// El cambio dejaría citas activas sin cobertura (o son irresolubles): conflicto de estado.
   if (error instanceof ScheduleCoverageError) {
+    return new AppError(error.message, 409);
+  }
+
+  /// No hay disponibilidad calculable: zona sin configurar o citas irresolubles (fail-closed).
+  if (
+    error instanceof AvailabilityTimeZoneUnavailableError ||
+    error instanceof AvailabilityUnresolvedAppointmentError
+  ) {
     return new AppError(error.message, 409);
   }
 

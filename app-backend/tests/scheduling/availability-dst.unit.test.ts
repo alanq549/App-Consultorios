@@ -7,7 +7,7 @@
 /// 02:30 nominales).
 
 import { describe, it, expect } from "vitest";
-import { generateAvailabilitySlots } from "@/modules/appointments/availability.util";
+import { generateAvailabilitySlots } from "@/modules/scheduling/domain/slot-policy";
 import {
   localMinutesOfDay,
   resolveZonedInstant,

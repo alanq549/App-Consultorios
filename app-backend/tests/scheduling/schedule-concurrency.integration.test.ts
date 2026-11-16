@@ -20,6 +20,10 @@ import prisma from "@/shared/database/prisma";
 import { ScheduleService } from "@/modules/schedule/schedule.service";
 import { AppointmentService } from "@/modules/appointments/appointments.service";
 import { PrismaCatalogReader } from "@/modules/catalog/infrastructure/prisma/prisma-catalog-reader";
+import { GetAvailabilityUseCase } from "@/modules/scheduling";
+import { PrismaActiveAppointmentReader } from "@/modules/scheduling/infrastructure/prisma/prisma-active-appointment-reader";
+import { PrismaProfessionalTimeZoneReader } from "@/modules/scheduling/infrastructure/prisma/prisma-professional-time-zone-reader";
+import { PrismaScheduleReader } from "@/modules/scheduling/infrastructure/prisma/prisma-schedule-reader";
 import {
   ScheduleCoverageError,
   ScheduleOverlapError,
@@ -56,9 +60,19 @@ describe("Integración Scheduling: serialización de gestión de horarios por el
   let dayOfWeek = 0;
 
   beforeAll(async () => {
-    // Appointments consume el contrato `CatalogReader`; se inyecta el adaptador Prisma como lo hace
-    // el composition root para no depender de `app.wiring.ts`.
-    AppointmentService.injectDependencies({ catalogReader: new PrismaCatalogReader() });
+    // Appointments consume el contrato `CatalogReader` y la proyección de disponibilidad; se
+    // ensamblan aquí los adaptadores Prisma como lo hace el composition root para no depender de
+    // `app.wiring.ts`.
+    const catalogReader = new PrismaCatalogReader();
+    AppointmentService.injectDependencies({
+      catalogReader,
+      availability: new GetAvailabilityUseCase({
+        catalogReader,
+        timeZones: new PrismaProfessionalTimeZoneReader(),
+        schedules: new PrismaScheduleReader(),
+        appointments: new PrismaActiveAppointmentReader(),
+      }),
+    });
 
     // Calienta la conexión a Neon (el endpoint puede estar suspendido en el primer intento).
     for (let attempt = 0; attempt < 5; attempt++) {

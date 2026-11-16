@@ -31,6 +31,8 @@ export type {
 
 export type { ProfessionalProfileLocator } from "./application/ports/professional-profile-locator.port";
 
+export type { ProfessionalTimeZoneReader } from "./application/ports/professional-time-zone-reader.port";
+
 export {
   ScheduleDomainError,
   InvalidScheduleRangeError,
@@ -38,6 +40,8 @@ export {
   ScheduleNotFoundError,
   ScheduleCoverageError,
   ScheduleOwnerNotFoundError,
+  AvailabilityTimeZoneUnavailableError,
+  AvailabilityUnresolvedAppointmentError,
 } from "./domain/scheduling-errors";
 
 export {
@@ -54,7 +58,26 @@ export type {
   ActiveAppointmentSnapshot,
 } from "./domain/schedule-policy";
 
+export {
+  generateAvailabilitySlots,
+} from "./domain/slot-policy";
+
+export type {
+  AvailabilitySlot,
+  SlotBlock,
+  OccupiedInterval,
+} from "./domain/slot-policy";
+
 export { GetPublicScheduleUseCase } from "./application/use-cases/get-public-schedule.use-case";
 export { CreateScheduleUseCase } from "./application/use-cases/create-schedule.use-case";
 export { UpdateScheduleUseCase } from "./application/use-cases/update-schedule.use-case";
 export { DeactivateScheduleUseCase } from "./application/use-cases/deactivate-schedule.use-case";
+export { GetAvailabilityUseCase } from "./application/use-cases/get-availability.use-case";
+
+export type {
+  AvailabilityQuery,
+  AvailabilityQueryInput,
+  AvailabilityQueryDependencies,
+} from "./application/use-cases/get-availability.use-case";
+
+export { mapScheduleErrorToHttp } from "./http/schedule-error-mapper";
