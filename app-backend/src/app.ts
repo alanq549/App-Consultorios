@@ -1,4 +1,9 @@
 // ARCHIVO: src/app.ts
+// Debe evaluarse antes que cualquier módulo de rutas: `express-async-errors` parchea
+// `Layer.prototype.handle` en tiempo de carga, así que sólo envuelve las capas creadas DESPUÉS de
+// su importación. Con este orden, el `throw` de los controladores async llega al `errorHandler`.
+import "express-async-errors";
+
 import express from "express";
 import cors from "cors";
 import authRoutes from "./modules/auth/auth.routes";
@@ -7,19 +12,17 @@ import userRoutes from "@/modules/users/users.routes";
 import configRoutes from "@/modules/config/config.routes";
 import AppointmentRoutes from "@/modules/appointments/appointments.routes";
 import { errorHandler } from "./shared/http/errorHandler";
-import schedulesRoutes from "./modules/schedule/schedule.routes";
 import notificationRoutes from "@/modules/notifications/notifications.routes";
 import {
   adminRouter,
   professionalProfileRouter,
   specialtyRouter,
   serviceOfferRouter,
+  scheduleRouter,
 } from "@/app.wiring";
 import ReviewsRoutes from "@/modules/reviews/reviews.routes";
 import tenancyRoutes from "@/modules/tenancy/http/tenancy.routes";
 import path from "path";
-
-import "express-async-errors";
 
 const app = express();
 
@@ -58,7 +61,7 @@ app.use("/api/config", configRoutes);
 app.use("/api/appointments", AppointmentRoutes);
 app.use("/api/professionals", professionalProfileRouter);
 app.use("/api/services", serviceOfferRouter);
-app.use("/api/schedules", schedulesRoutes);
+app.use("/api/schedules", scheduleRouter);
 app.use("/api/notifications", notificationRoutes);
 app.use("/api/reviews", ReviewsRoutes);
 

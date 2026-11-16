@@ -29,10 +29,7 @@ import { createAdminRouter } from "@/modules/admin/admin.routes";
 import { createProfessionalProfileRouter } from "@/modules/users/professionalprofile/professionalprofile.routes";
 import { AuthService } from "@/modules/auth/auth.service";
 import { AppointmentService } from "@/modules/appointments/appointments.service";
-import { GetAvailabilityUseCase } from "@/modules/scheduling";
-import { PrismaActiveAppointmentReader } from "@/modules/scheduling/infrastructure/prisma/prisma-active-appointment-reader";
-import { PrismaProfessionalTimeZoneReader } from "@/modules/scheduling/infrastructure/prisma/prisma-professional-time-zone-reader";
-import { PrismaScheduleReader } from "@/modules/scheduling/infrastructure/prisma/prisma-schedule-reader";
+import { createSchedulingCompositionRoot } from "@/modules/scheduling/scheduling.wiring";
 
 // ── 1. Infraestructura de Profiles consumida por Catalog ─────────────────────
 const affiliationChecker = new PrismaActiveAffiliationChecker();
@@ -121,22 +118,25 @@ export const professionalProfileRouter = createProfessionalProfileRouter({
   professionalSpecialtyController,
 });
 
-// ── 4. Inyección de dependencias desde Composition Root hacia módulos de negocio
-AuthService.injectDependencies({ catalogTaxonomy: catalogTaxonomyService });
-
-/// Disponibilidad (Fase 6, Misión 4): el cálculo vive en Scheduling —dueño de la agenda y de la
-/// política de slots (D0-4)— y se ensambla con el contrato de lectura reservable de Catalog y los
-/// adaptadores Prisma de agenda, zona del profesional y citas. Appointments solo expone la ruta.
-const getAvailability = new GetAvailabilityUseCase({
+// ── 4. Ensamblado del Bounded Context Scheduling ─────────────────────────────
+// Gestión de horarios (D0-9), proyección pública de la agenda (D0-3) y cálculo de disponibilidad
+// (D0-4/D0-7). El contexto es dueño de la agenda y de la política de slots; consume el contrato de
+// lectura reservable de Catalog y el verificador de afiliación ACTIVE de Profiles.
+export const schedulingContainer = createSchedulingCompositionRoot({
+  affiliationChecker,
   catalogReader: catalogContainer.catalogReader,
-  timeZones: new PrismaProfessionalTimeZoneReader(),
-  schedules: new PrismaScheduleReader(),
-  appointments: new PrismaActiveAppointmentReader(),
 });
 
+/** Router canónico de horarios y agenda pública para app.ts (montado en /api/schedules). */
+export const scheduleRouter = schedulingContainer.scheduleRouter;
+
+// ── 5. Inyección de dependencias desde Composition Root hacia módulos de negocio
+AuthService.injectDependencies({ catalogTaxonomy: catalogTaxonomyService });
+
 // Appointments consume el contrato `CatalogReader` de Catalog (Misión 5): lectura reservable
-// tipada y tenant-aware, sin importar el repositorio Prisma ni las tablas del catálogo.
+// tipada y tenant-aware, sin importar el repositorio Prisma ni las tablas del catálogo. La
+// proyección de disponibilidad la provee el contexto Scheduling.
 AppointmentService.injectDependencies({
   catalogReader: catalogContainer.catalogReader,
-  availability: getAvailability,
+  availability: schedulingContainer.getAvailability,
 });

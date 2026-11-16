@@ -1,11 +1,10 @@
 /// ARCHIVO: src/modules/scheduling/index.ts
 /// Frontera pública del contexto Scheduling (Fase 6).
 ///
-/// Expone el modelo de lectura de la agenda, los puertos, la política de dominio y los casos de uso
-/// (lectura pública y gestión de horarios). Los adaptadores de infraestructura (p. ej.
+/// Expone el modelo de lectura de la agenda, los puertos, la política de dominio, los casos de uso,
+/// el DTO de entrada y el controlador/router HTTP. Los adaptadores de infraestructura (p. ej.
 /// `PrismaScheduleReader`, `PrismaScheduleRepository`) son detalles internos y no se exportan: se
-/// ensamblan fuera de la frontera, en la capa de compatibilidad (`src/modules/schedule/`) mientras
-/// existan consumidores.
+/// ensamblan en el composition root del contexto (`scheduling.wiring.ts`), dentro de la frontera.
 
 export {
   ISO_DAY_MIN,
@@ -81,4 +80,16 @@ export type {
   AvailabilityQueryDependencies,
 } from "./application/use-cases/get-availability.use-case";
 
+export {
+  CreateScheduleSchema,
+  UpdateScheduleSchema,
+} from "./application/dto/schedule.dto";
+
+export type {
+  CreateScheduleDTO,
+  UpdateScheduleDTO,
+} from "./application/dto/schedule.dto";
+
+export { ScheduleController } from "./http/schedule.controller";
+export { createScheduleRouter } from "./http/schedule.routes";
 export { mapScheduleErrorToHttp } from "./http/schedule-error-mapper";

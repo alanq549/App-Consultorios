@@ -2,7 +2,7 @@
 
 ## Estado
 
-**`P2 CORREGIDO / PENDIENTE DE RE-REVISIÓN INDEPENDIENTE` — 2026-11-15.** El cálculo de slots se separó de la reserva y vive en el contexto Scheduling (`domain/slot-policy.ts` + `application/use-cases/get-availability.use-case.ts`), con puertos explícitos hacia Catalog, Profiles y Appointments. La política D0-7 (incremento 15 min, buffers 0, lead time 0, estados no-`CANCELLED` ocupan, duración completa) y la semántica temporal D0-1/D0-8 (instantes reales, límites DST) están implementadas y cubiertas por pruebas. La revisión independiente detectó un **P2** —la reserva de invitado no exigía alineación al slot— que quedó corregido (ver Evidencia). Falta la re-revisión formal.
+**`APROBADA / CLOSED` — 2026-11-15.** El cálculo de slots se separó de la reserva y vive en el contexto Scheduling (`domain/slot-policy.ts` + `application/use-cases/get-availability.use-case.ts`), con puertos explícitos hacia Catalog, Profiles y Appointments. La política D0-7 (incremento 15 min, buffers 0, lead time 0, estados no-`CANCELLED` ocupan, duración completa) y la semántica temporal D0-1/D0-8 (instantes reales, límites DST) están implementadas y cubiertas por pruebas. La revisión independiente detectó un **P2** —la reserva de invitado no exigía alineación al slot— que quedó corregido y **aprobado** en la re-revisión (ver Evidencia).
 
 ## Objetivo
 

@@ -17,13 +17,19 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import prisma from "@/shared/database/prisma";
-import { ScheduleService } from "@/modules/schedule/schedule.service";
 import { AppointmentService } from "@/modules/appointments/appointments.service";
 import { PrismaCatalogReader } from "@/modules/catalog/infrastructure/prisma/prisma-catalog-reader";
-import { GetAvailabilityUseCase } from "@/modules/scheduling";
+import {
+  CreateScheduleUseCase,
+  DeactivateScheduleUseCase,
+  GetAvailabilityUseCase,
+  UpdateScheduleUseCase,
+} from "@/modules/scheduling";
 import { PrismaActiveAppointmentReader } from "@/modules/scheduling/infrastructure/prisma/prisma-active-appointment-reader";
+import { PrismaProfessionalProfileLocator } from "@/modules/scheduling/infrastructure/prisma/prisma-professional-profile-locator";
 import { PrismaProfessionalTimeZoneReader } from "@/modules/scheduling/infrastructure/prisma/prisma-professional-time-zone-reader";
 import { PrismaScheduleReader } from "@/modules/scheduling/infrastructure/prisma/prisma-schedule-reader";
+import { PrismaScheduleRepository } from "@/modules/scheduling/infrastructure/prisma/prisma-schedule-repository";
 import {
   ScheduleCoverageError,
   ScheduleOverlapError,
@@ -46,6 +52,37 @@ function isoWeekdayOf(civilDate: Date): number {
 
 describe("Integración Scheduling: serialización de gestión de horarios por el lock de ProfessionalProfile (PostgreSQL)", () => {
   const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+  // Casos de uso del CRUD de horarios con los adaptadores Prisma, ensamblados como el composition
+  // root (no se depende de `app.wiring.ts`). El servicio legacy `ScheduleService` fue retirado en la
+  // Misión 6; aquí se ejercitan los casos de uso de Scheduling directamente con una firma local
+  // equivalente (`create`/`update`/`remove`).
+  const createScheduleUseCase = new CreateScheduleUseCase(
+    new PrismaProfessionalProfileLocator(),
+    new PrismaScheduleRepository(),
+  );
+  const updateScheduleUseCase = new UpdateScheduleUseCase(
+    new PrismaProfessionalProfileLocator(),
+    new PrismaScheduleRepository(),
+    new PrismaActiveAppointmentReader(),
+  );
+  const deactivateScheduleUseCase = new DeactivateScheduleUseCase(
+    new PrismaProfessionalProfileLocator(),
+    new PrismaScheduleRepository(),
+    new PrismaActiveAppointmentReader(),
+  );
+
+  const scheduleOps = {
+    create: (uid: number, data: { dayOfWeek: number; startMin: number; endMin: number }) =>
+      createScheduleUseCase.execute({ userId: uid, data }),
+    update: (
+      uid: number,
+      id: number,
+      data: { startMin?: number; endMin?: number; isActive?: boolean },
+    ) => updateScheduleUseCase.execute({ userId: uid, scheduleId: id, data }),
+    remove: (uid: number, id: number) =>
+      deactivateScheduleUseCase.execute({ userId: uid, scheduleId: id }),
+  };
 
   let userId = 0;
   let professionalProfileId = 0;
@@ -336,12 +373,12 @@ describe("Integración Scheduling: serialización de gestión de horarios por el
         // Ambas altas compiten por el lock del MISMO perfil y sus rangos se solapan (540–600 vs
         // 570–630). Sin el lock, ambas podrían leer "sin solape" e insertarse (los `startMin` son
         // distintos, así que la restricción única tampoco lo impediría).
-        const first = ScheduleService.create(userId, {
+        const first = scheduleOps.create(userId, {
           dayOfWeek,
           startMin: 540,
           endMin: 600,
         });
-        const second = ScheduleService.create(userId, {
+        const second = scheduleOps.create(userId, {
           dayOfWeek,
           startMin: 570,
           endMin: 630,
@@ -391,8 +428,8 @@ describe("Integración Scheduling: serialización de gestión de horarios por el
         //  - A → 540–645 (645 < 660, no toca B original).
         //  - B → 615–720 (615 > 600, no toca A original).
         // Aplicados ambos, se solaparían (615 < 645): el lock debe impedirlo.
-        const updateA = ScheduleService.update(userId, blockA, { endMin: 645 });
-        const updateB = ScheduleService.update(userId, blockB, { startMin: 615 });
+        const updateA = scheduleOps.update(userId, blockA, { endMin: 645 });
+        const updateB = scheduleOps.update(userId, blockB, { startMin: 615 });
         updateA.catch(() => {});
         updateB.catch(() => {});
 
@@ -425,6 +462,48 @@ describe("Integración Scheduling: serialización de gestión de horarios por el
   );
 
   it(
+    "CreateSchedule vs. DeactivateSchedule concurrentes: nunca quedan bloques activos solapados (D0-9)",
+    async () => {
+      // Bloque previo B 540–660. El alta compite por un rango que lo solapa (600–720).
+      const blockB = await createBlock(dayOfWeek, 540, 660);
+
+      const holder = startProfileLockHolder(professionalProfileId);
+
+      try {
+        await awaitLockAcquired(holder);
+
+        const deactivate = scheduleOps.remove(userId, blockB);
+        const create = scheduleOps.create(userId, { dayOfWeek, startMin: 600, endMin: 720 });
+        deactivate.catch(() => {});
+        create.catch(() => {});
+
+        expect(await waitForBlockedProfileLock(holder.getPid())).toBe(true);
+
+        holder.release();
+
+        const results = await Promise.allSettled([deactivate, create]);
+        // La desactivación siempre prospera (no hay citas que cubrir); el alta, según el orden,
+        // puede rechazarse por solape si el bloque previo aún estaba activo.
+        expect(results[0].status).toBe("fulfilled");
+
+        // Invariante final: los bloques activos del día no se solapan.
+        const active = await prisma.schedule.findMany({
+          where: { profileId: professionalProfileId, dayOfWeek, isActive: true },
+          select: { startMin: true, endMin: true },
+        });
+        const sorted = active.sort((a, b) => a.startMin - b.startMin);
+        for (let i = 1; i < sorted.length; i++) {
+          expect(sorted[i].startMin).toBeGreaterThanOrEqual(sorted[i - 1].endMin);
+        }
+      } finally {
+        holder.release();
+        await holder.holderPromise.catch(() => {});
+      }
+    },
+    SUITE_TIMEOUT_MS,
+  );
+
+  it(
     "reserva normal vs. UpdateSchedule concurrentes: como máximo una operación incompatible confirma (D0-6/D0-9)",
     async () => {
       // Bloque 480–660 cubre el slot 540–570. El update incompatible reduce a 480–540.
@@ -436,7 +515,7 @@ describe("Integración Scheduling: serialización de gestión de horarios por el
         await awaitLockAcquired(holder);
 
         const book = bookNormal(BOOK_START_MIN);
-        const update = ScheduleService.update(userId, blockId, { endMin: 540 });
+        const update = scheduleOps.update(userId, blockId, { endMin: 540 });
         book.catch(() => {});
         update.catch(() => {});
 
@@ -488,7 +567,7 @@ describe("Integración Scheduling: serialización de gestión de horarios por el
         await awaitLockAcquired(holder);
 
         const book = bookNormal(BOOK_START_MIN);
-        const deactivate = ScheduleService.remove(userId, blockId);
+        const deactivate = scheduleOps.remove(userId, blockId);
         book.catch(() => {});
         deactivate.catch(() => {});
 
@@ -531,7 +610,7 @@ describe("Integración Scheduling: serialización de gestión de horarios por el
     async () => {
       // Orden 1 — la mutación de agenda primero: la reserva posterior queda fuera de horario.
       const blockId = await createBlock(dayOfWeek, 480, 660);
-      await ScheduleService.update(userId, blockId, { endMin: 540 });
+      await scheduleOps.update(userId, blockId, { endMin: 540 });
 
       await expect(bookNormal(BOOK_START_MIN)).rejects.toBeInstanceOf(AppError);
       expect(
@@ -547,7 +626,7 @@ describe("Integración Scheduling: serialización de gestión de horarios por el
       await bookNormal(BOOK_START_MIN);
 
       await expect(
-        ScheduleService.update(userId, blockId2, { endMin: 540 }),
+        scheduleOps.update(userId, blockId2, { endMin: 540 }),
       ).rejects.toBeInstanceOf(ScheduleCoverageError);
 
       const block = await prisma.schedule.findUnique({ where: { id: blockId2 } });
@@ -566,7 +645,7 @@ describe("Integración Scheduling: serialización de gestión de horarios por el
     async () => {
       // Orden 1 — desactivar primero: la reserva guest posterior queda fuera de horario.
       const blockId = await createBlock(dayOfWeek, 480, 660);
-      await ScheduleService.remove(userId, blockId);
+      await scheduleOps.remove(userId, blockId);
 
       await expect(bookGuest(BOOK_START_MIN)).rejects.toBeInstanceOf(AppError);
 
@@ -577,7 +656,7 @@ describe("Integración Scheduling: serialización de gestión de horarios por el
       const blockId2 = await createBlock(dayOfWeek, 480, 660);
       await bookGuest(BOOK_START_MIN);
 
-      await expect(ScheduleService.remove(userId, blockId2)).rejects.toBeInstanceOf(
+      await expect(scheduleOps.remove(userId, blockId2)).rejects.toBeInstanceOf(
         ScheduleCoverageError,
       );
 
@@ -615,7 +694,7 @@ describe("Integración Scheduling: serialización de gestión de horarios por el
         },
       });
 
-      await expect(ScheduleService.remove(userId, blockId)).resolves.toMatchObject({
+      await expect(scheduleOps.remove(userId, blockId)).resolves.toMatchObject({
         isActive: false,
       });
     },

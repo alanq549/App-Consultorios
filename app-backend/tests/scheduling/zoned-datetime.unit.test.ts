@@ -26,7 +26,7 @@ import {
   type CivilDate,
 } from "@/shared/time/zoned-datetime";
 import { appointmentInstants } from "@/shared/time/appointment-datetime";
-import { CreateScheduleSchema } from "@/modules/schedule/schedule.dto";
+import { CreateScheduleSchema } from "@/modules/scheduling";
 
 const civil = (year: number, month: number, day: number): CivilDate => ({
   year,

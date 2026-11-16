@@ -15,7 +15,7 @@ Este documento conecta la arquitectura objetivo con el código existente. Se usa
 | `modules/users/adminprofile` | `profiles` o plataforma | decidir si es operador SaaS o administrador tenant |
 | `modules/services` | `catalog` | mover bajo el catálogo profesional |
 | `modules/specialty` | `catalog` | unir especialidades y relación profesional-especialidad |
-| `modules/schedule` | `scheduling` | aislar reglas de horarios y disponibilidad |
+| `modules/schedule` | `scheduling` | retirado en Fase 6 (Misión 6); reglas de horarios y disponibilidad viven en `modules/scheduling` |
 | `modules/appointments` | `appointments` | dividir booking, lifecycle y queries |
 | `modules/notifications` | `notifications` | convertir acciones directas en consumidores de eventos |
 | `modules/reviews` | `reviews` | separar creación de reseña y cálculo de rating |

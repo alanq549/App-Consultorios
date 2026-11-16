@@ -80,6 +80,10 @@ describe("Integración Scheduling: serialización de reservas por el lock de Pro
       await prisma.appointment
         .deleteMany({ where: { serviceId: { in: serviceIds } } })
         .catch(() => {});
+      // Invitados creados por `createGuest` (nombre prefijado para no tocar datos ajenos).
+      await prisma.guestClient
+        .deleteMany({ where: { name: { startsWith: "guest-resconc-" } } })
+        .catch(() => {});
       await prisma.service
         .deleteMany({ where: { id: { in: serviceIds } } })
         .catch(() => {});
@@ -274,6 +278,21 @@ describe("Integración Scheduling: serialización de reservas por el lock de Pro
     );
   }
 
+  /// Reserva guest (invitado) para el escenario dado, en `startMin`.
+  function bookGuest(scenario: Scenario, startMin: number): Promise<unknown> {
+    return AppointmentService.createGuest(
+      scenario.professionalProfileId,
+      {
+        professionalProfileId: scenario.professionalProfileId,
+        serviceId: scenario.serviceId,
+        date: scenario.date,
+        startMin,
+        guestName: `guest-resconc-${scenario.professionalProfileId}-${startMin}`,
+      },
+      scenario.tenantId,
+    );
+  }
+
   /// Sondea `pg_blocking_pids` hasta observar al menos una sesión bloqueada por el holder que
   /// espera el lock del perfil (`FOR UPDATE` sobre "ProfessionalProfile").
   async function waitForBlockedProfileLock(holderPid: number): Promise<boolean> {
@@ -404,6 +423,50 @@ describe("Integración Scheduling: serialización de reservas por el lock de Pro
         holder.release();
         await holder.holderPromise.catch(() => {});
       }
+    },
+    SUITE_TIMEOUT_MS,
+  );
+
+  it(
+    "reserva guest vs. cambio de zona horaria en ambos órdenes: la cita nunca queda con zona obsoleta (D0-9)",
+    async () => {
+      const newTimeZone = "America/New_York";
+
+      // Orden 1 — el cambio de zona primero (sin citas activas): la reserva guest posterior usa la
+      // nueva zona y la cita se persiste con la zona vigente, no con una obsoleta.
+      const first = await seedScenario();
+      const changed = await setTimeZoneUseCase.execute(first.userId, {
+        timeZone: newTimeZone,
+      });
+      expect(changed.timeZone).toBe(newTimeZone);
+
+      await bookGuest(first, START_MIN);
+
+      const apptAfterChange = await prisma.appointment.findFirst({
+        where: { professionalProfileId: first.professionalProfileId },
+        select: { timeZone: true },
+      });
+      expect(apptAfterChange?.timeZone).toBe(newTimeZone);
+
+      // Orden 2 — la reserva guest primero: el cambio de zona se rechaza por citas activas y la
+      // zona (del perfil y de la cita) permanece intacta.
+      const second = await seedScenario();
+      await bookGuest(second, START_MIN);
+
+      await expect(
+        setTimeZoneUseCase.execute(second.userId, { timeZone: newTimeZone }),
+      ).rejects.toBeInstanceOf(ProfessionalTimeZoneLockedError);
+
+      const profile = await prisma.professionalProfile.findUnique({
+        where: { id: second.professionalProfileId },
+        select: { timeZone: true },
+      });
+      const guestAppt = await prisma.appointment.findFirst({
+        where: { professionalProfileId: second.professionalProfileId },
+        select: { timeZone: true },
+      });
+      expect(profile?.timeZone).toBe("UTC");
+      expect(guestAppt?.timeZone).toBe("UTC");
     },
     SUITE_TIMEOUT_MS,
   );

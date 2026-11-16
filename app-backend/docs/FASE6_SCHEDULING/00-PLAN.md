@@ -6,9 +6,9 @@ Consolidar agenda, disponibilidad y validación de slots, con semántica tempora
 
 ## Estado
 
-- **PLANIFICADA — NO APROBADA PARA IMPLEMENTACIÓN.**
-- `src/modules/schedule/` es el módulo legacy actual; `src/modules/scheduling/` es el contexto objetivo, no una carpeta ya existente.
-- Appointments persiste fecha calendario a medianoche UTC y minutos del día; la interpretación de zona horaria sigue pendiente.
+- **`CLOSED / APPROVED` — 2026-11-15.** Misiones 0–6 aprobadas por revisión independiente; resumen y evidencia de cierre en [07-INTEGRACION-CIERRE.md](07-INTEGRACION-CIERRE.md).
+- `src/modules/schedule/` fue el módulo legacy y **se retiró en la Misión 6**; `src/modules/scheduling/` es el contexto que posee hoy la agenda y el cálculo de disponibilidad.
+- Appointments persiste fecha calendario a medianoche UTC y minutos del día; la interpretación de zona horaria quedó resuelta en D0-1/D0-8 (Misión 1) con zona IANA por perfil e instantes (`startsAt`/`endsAt`) autoritativos.
 - No confundir disponibilidad calculada con reserva confirmada ni con su serialización transaccional.
 
 ## Misiones

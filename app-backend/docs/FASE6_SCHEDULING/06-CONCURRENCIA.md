@@ -2,7 +2,7 @@
 
 ## Estado
 
-**`IMPLEMENTADA / PENDIENTE DE REVISIÓN INDEPENDIENTE` — 2026-11-15.** La garantía transaccional de no solapamiento vive en la base de datos mediante una constraint PostgreSQL `EXCLUDE USING gist` sobre `(professionalProfileId WITH =, tstzrange(startsAt, endsAt, '[)') WITH &&)`, parcial para `status <> 'CANCELLED'` y con instantes autoritativos presentes. La validación de dominio se conserva como respuesta clara, pero la constraint es la autoridad final: cubre cualquier ruta de escritura, no depende del `serviceId` ni del tenant, y traduce la violación (`SQLSTATE 23P01`) a HTTP 409. Evidencia al final del documento.
+**`APROBADA / CLOSED` — 2026-11-15.** La garantía transaccional de no solapamiento vive en la base de datos mediante una constraint PostgreSQL `EXCLUDE USING gist` sobre `(professionalProfileId WITH =, tstzrange(startsAt, endsAt, '[)') WITH &&)`, parcial para `status <> 'CANCELLED'` y con instantes autoritativos presentes. La validación de dominio se conserva como respuesta clara, pero la constraint es la autoridad final: cubre cualquier ruta de escritura, no depende del `serviceId` ni del tenant, y traduce la violación (`SQLSTATE 23P01`) a HTTP 409. Aprobada por revisión independiente sin hallazgos bloqueantes. Evidencia al final del documento.
 
 ## Objetivo
 
