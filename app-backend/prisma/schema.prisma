@@ -478,7 +478,13 @@ model Appointment {
   review        Review?
   notifications Notification[]
 
-  @@unique([professionalProfileId, date, startMin])
+  /// D0-5 (Fase 6, Misión 5): la unicidad legacy `@@unique([professionalProfileId, date, startMin])`
+  /// fue retirada. La garantía de no solapamiento vive en la constraint PostgreSQL
+  /// `Appointment_no_overlap_per_professional` (migración
+  /// `20261115130000_appointment_overlap_exclusion`): `EXCLUDE USING gist` sobre
+  /// `(professionalProfileId WITH =, tstzrange(startsAt, endsAt, '[)') WITH &&)`, parcial para
+  /// `status <> 'CANCELLED'`. Prisma no expresa `EXCLUDE` en el schema, por lo que la constraint se
+  /// administra en SQL crudo; no retirarla del schema declarado aquí.
   @@index([professionalProfileId, date])
   @@index([clientProfileId, status])
   @@index([serviceId])

@@ -12,6 +12,7 @@ import {
   CreateAppointmentDTO,
   CreateGuestAppointmentDTO,
 } from "./appointments.dto";
+import { isAppointmentOverlapViolation } from "./appointment-overlap-error";
 /* import { appointmentQueue } from "./appointment.worker"; */
 import { NotificationService } from "../notifications/notifications.service";
 import type { BookableService, CatalogReader } from "@/modules/catalog";
@@ -155,34 +156,39 @@ export class AppointmentService {
       /// Misión 5: la oferta ya se resolvió vía `CatalogReader`, por lo que este flujo NO carga la
       /// relación Prisma `appointment.service`; la respuesta se arma con el snapshot del contrato
       /// (D7), evitando acoplar Appointments a la tabla de catálogo.
-      const created = await db.appointment.create({
-        data: {
-          clientProfileId,
-          professionalProfileId: data.professionalProfileId,
-          serviceId: data.serviceId,
-          date: appointmentDate,
-          startMin,
-          endMin,
-          /// Snapshot de zona y instantes autoritativos (D0-1): los cambios posteriores de zona del
-          /// profesional no reinterpretan esta cita.
-          timeZone,
-          startsAt,
-          endsAt,
-          notes: data.notes,
-        },
-        include: {
-          professional: {
-            include: {
-              user: true,
-              specialties: {
-                where: { status: "APPROVED" },
-                include: { specialty: true },
+      ///
+      /// D0-5: la constraint EXCLUDE de la base es la autoridad final; si una escritura concurrente
+      /// se cuela entre `validateOverlap` y el INSERT, se traduce a 409 (no a un 500).
+      const created = await this.persistAppointment(() =>
+        db.appointment.create({
+          data: {
+            clientProfileId,
+            professionalProfileId: data.professionalProfileId,
+            serviceId: data.serviceId,
+            date: appointmentDate,
+            startMin,
+            endMin,
+            /// Snapshot de zona y instantes autoritativos (D0-1): los cambios posteriores de zona
+            /// del profesional no reinterpretan esta cita.
+            timeZone,
+            startsAt,
+            endsAt,
+            notes: data.notes,
+          },
+          include: {
+            professional: {
+              include: {
+                user: true,
+                specialties: {
+                  where: { status: "APPROVED" },
+                  include: { specialty: true },
+                },
               },
             },
+            clientProfile: { include: { user: true } },
           },
-          clientProfile: { include: { user: true } },
-        },
-      });
+        }),
+      );
 
       return { appointment: created, service };
     });
@@ -300,34 +306,36 @@ export class AppointmentService {
       }
 
       /// Misión 5: la oferta procede de `CatalogReader`, no de la relación Prisma; la respuesta se
-      /// arma con el snapshot del contrato (D7).
-      const created = await db.appointment.create({
-        data: {
-          guestId: guest.id,
-          professionalProfileId,
-          serviceId: data.serviceId,
-          date: appointmentDate,
-          startMin,
-          endMin,
-          /// Snapshot de zona e instantes autoritativos (D0-1).
-          timeZone,
-          startsAt,
-          endsAt,
-          notes: data.notes,
-        },
-        include: {
-          professional: {
-            include: {
-              user: true,
-              specialties: {
-                where: { status: "APPROVED" },
-                include: { specialty: true },
+      /// arma con el snapshot del contrato (D7). La constraint EXCLUDE es la autoridad final (409).
+      const created = await this.persistAppointment(() =>
+        db.appointment.create({
+          data: {
+            guestId: guest.id,
+            professionalProfileId,
+            serviceId: data.serviceId,
+            date: appointmentDate,
+            startMin,
+            endMin,
+            /// Snapshot de zona e instantes autoritativos (D0-1).
+            timeZone,
+            startsAt,
+            endsAt,
+            notes: data.notes,
+          },
+          include: {
+            professional: {
+              include: {
+                user: true,
+                specialties: {
+                  where: { status: "APPROVED" },
+                  include: { specialty: true },
+                },
               },
             },
+            guest: true,
           },
-          guest: true,
-        },
-      });
+        }),
+      );
 
       return { appointment: created, service };
     });
@@ -762,6 +770,24 @@ export class AppointmentService {
       ) {
         throw new AppError("Horario ocupado", 409);
       }
+    }
+  }
+
+  /// D0-5 (Misión 5): persiste la cita tratando la constraint de exclusión de PostgreSQL como
+  /// autoridad final. La validación de dominio (`validateOverlap`) da la respuesta clara en el caso
+  /// normal; si dos escrituras concurrentes se intercalan entre la validación y el `INSERT`, el
+  /// motor rechaza la segunda con SQLSTATE `23P01` y aquí se traduce a un conflicto controlado
+  /// (409). Cualquier otro error se propaga sin enmascarar.
+  private static async persistAppointment<T>(
+    create: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await create();
+    } catch (err) {
+      if (isAppointmentOverlapViolation(err)) {
+        throw new AppError("Horario ocupado", 409);
+      }
+      throw err;
     }
   }
 
