@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { PrismaCatalogReader } from "@/modules/catalog/infrastructure/prisma/prisma-catalog-reader";
 import { createOrReuseDemoAppointment } from "@/seed/seed-demo-appointment";
+import { assertIsolatedPostgresTestTarget } from "../support/postgres-test-database-guard";
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL_PSG;
 if (!testDatabaseUrl) throw new Error("Se requiere TEST_DATABASE_URL_PSG para la integración seed.");
@@ -25,19 +26,13 @@ describe.skipIf(process.env.RUN_POSTGRES_INTEGRATION !== "1")(
     let service: { id: number; durationMin: number; affiliationTenantId: number | null };
 
     beforeAll(async () => {
-      const test = new URL(testDatabaseUrl!);
-      const appHost = process.env.APP_DATABASE_HOST_FOR_TEST?.toLowerCase();
-      const pinnedHost = process.env.TEST_DATABASE_HOST?.trim().toLowerCase();
-      if (
-        !test.hostname.toLowerCase().endsWith(".neon.tech") ||
-        (pinnedHost && test.hostname.toLowerCase() !== pinnedHost) ||
-        !pinnedHost && (!appHost || test.hostname.toLowerCase() === appHost)
-      ) {
-        throw new Error("No se puede demostrar que PostgreSQL seed sea una base Neon de test aislada.");
-      }
+      const target = assertIsolatedPostgresTestTarget({
+        url: testDatabaseUrl!,
+        expectedHost: process.env.TEST_DATABASE_HOST,
+        applicationHost: process.env.APP_DATABASE_HOST_FOR_TEST_GUARD,
+      });
       const [database] = await testPrisma.$queryRaw<Array<{ name: string }>>`SELECT current_database() AS name`;
-      const expectedName = decodeURIComponent(test.pathname.replace(/^\//, ""));
-      if (database?.name !== expectedName) throw new Error("Prisma seed no está conectado a TEST_DATABASE_URL_PSG.");
+      if (database?.name !== target.databaseName) throw new Error("Prisma seed no está conectado a TEST_DATABASE_URL_PSG.");
 
       const tenant = await testPrisma.tenant.create({ data: { name: `Seed test ${runId}`, slug: `seed-test-${runId}` } });
       tenantId = tenant.id;
