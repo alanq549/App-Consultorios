@@ -148,11 +148,31 @@ AppointmentService.injectDependencies({
 });
 
 // Cliente Redis distribuido para rate limiting y colas de citas (D0-2)
-const redisUrl = process.env.REDIS_URL;
+const isTestRuntime = process.env.VITEST === "true" || process.env.NODE_ENV === "test";
+function resolveRedisUrl(): string | undefined {
+  if (!isTestRuntime) return process.env.REDIS_URL;
+
+  const testRedisUrl = process.env.TEST_REDIS_URL;
+  const expectedHost = process.env.TEST_REDIS_HOST?.trim().toLowerCase();
+  if (!testRedisUrl || !expectedHost) {
+    throw new Error("Vitest requiere TEST_REDIS_URL y TEST_REDIS_HOST; no se permite usar REDIS_URL.");
+  }
+
+  const testHost = new URL(testRedisUrl).hostname.toLowerCase();
+  if (
+    testHost !== expectedHost ||
+    !testHost.endsWith(".upstash.io")
+  ) {
+    throw new Error("TEST_REDIS_URL debe coincidir con TEST_REDIS_HOST y ser un endpoint Upstash.");
+  }
+  return testRedisUrl;
+}
+
+const redisUrl = resolveRedisUrl();
 const redisClient = redisUrl
   ? new IORedis(redisUrl, {
       maxRetriesPerRequest: 1,
-      lazyConnect: true,
+      lazyConnect: !isTestRuntime,
       enableOfflineQueue: false,
     })
   : null;

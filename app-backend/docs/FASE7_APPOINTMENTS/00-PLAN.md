@@ -4,7 +4,7 @@
 
 Convertir `Appointment` en un contexto con reglas propias, datos históricos estables y un ciclo de vida explícito.
 
-- **`PLANIFICADA / APROBADA PARA IMPLEMENTACIÓN`**. Misión 0 está `CLOSED / APPROVED` (2026-11-18). Misión 1 está `CLOSED / VALIDACIÓN COMPLETA` (2026-11-19): PostgreSQL pasó 7/7 integraciones; Redis Upstash dedicado pasó PING y Lua (1/1); suite backend pasó 756 pruebas y build pasó. Misión 2 queda habilitada para iniciar según sus dependencias; su implementación no se inicia con este cierre.
+- **`EN IMPLEMENTACIÓN`**. Misión 0 está `CLOSED / APPROVED` (2026-11-18). Misión 1 está `CLOSED / VALIDACIÓN COMPLETA` (2026-11-19): PostgreSQL pasó 7/7 integraciones; Redis Upstash de test pasó PING y Lua; suite backend pasó 756 pruebas y build pasó. Misión 2 está `CLOSED / VALIDACIÓN COMPLETA` (2026-11-19): migración aplicada a PostgreSQL aislado, snapshots/legacy y seed validados en DB, 765 pruebas backend, build backend/frontend y typecheck frontend pasaron. Misión 3 queda habilitada; implementación aún no iniciada.
 - Fase 5 (Catalog) y Fase 6 (Scheduling) están `CLOSED / APPROVED`.
 - No modificar código, schema ni migraciones antes de aprobar las decisiones D0.
 

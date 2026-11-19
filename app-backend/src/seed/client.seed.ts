@@ -1,12 +1,11 @@
 import { AppointmentStatus, PaymentStatus } from "@prisma/client";
 import bcrypt from "bcrypt";
 import { DEFAULT_AVATAR } from "@/core/config/media";
-import {
-  localMinutesOfDay,
-  parseCivilDate,
-  resolveZonedInstant,
-} from "../shared/time/zoned-datetime";
 import prisma from "../shared/database/prisma";
+import { PrismaCatalogReader } from "../modules/catalog/infrastructure/prisma/prisma-catalog-reader";
+import { createOrReuseDemoAppointment } from "./seed-demo-appointment";
+
+const catalogReader = new PrismaCatalogReader();
 
 function utcMidnightInDays(days: number): Date {
   const target = new Date(Date.now() + days * 86_400_000);
@@ -37,18 +36,6 @@ type SeedClient = {
   phone: string;
   appointments: SeedAppointment[];
 };
-
-function appointmentInstants(date: Date, startMin: number, durationMin: number, timeZone: string) {
-  const civil = parseCivilDate(date.toISOString().slice(0, 10));
-  const startsAt = resolveZonedInstant(civil, startMin, timeZone);
-  const endsAt = new Date(startsAt.getTime() + durationMin * 60_000);
-
-  return {
-    startsAt,
-    endsAt,
-    endMin: localMinutesOfDay(endsAt, timeZone),
-  };
-}
 
 export async function seedClients() {
   const clients: SeedClient[] = [
@@ -144,98 +131,31 @@ export async function seedClients() {
 
         const service = await tx.service.findFirst({
           where: { name: app.serviceName, profileId: professional.id },
+          include: { affiliation: { select: { tenantId: true } } },
         });
         if (!service) {
           throw new Error(`[SEED] Servicio no encontrado: ${app.serviceName}`);
         }
 
-        const existingAppointment = await tx.appointment.findFirst({
-          where: {
-            clientProfileId: clientProfile.id,
-            professionalProfileId: professional.id,
-            serviceId: service.id,
-            startMin: app.startMin,
-            status: { not: AppointmentStatus.CANCELLED },
+        const appointment = await createOrReuseDemoAppointment(tx, catalogReader, {
+          clientProfileId: clientProfile.id,
+          professional: {
+            id: professional.id,
+            name: professional.name,
+            lastName: professional.lastName,
+            timeZone: professional.timeZone,
           },
-          orderBy: { date: "asc" },
+          service: {
+            id: service.id,
+            durationMin: service.durationMin,
+            affiliationTenantId: service.affiliation?.tenantId ?? null,
+          },
+          date: app.date,
+          startMin: app.startMin,
+          status: app.status,
+          payment: app.payment,
+          notes: app.notes,
         });
-
-        let appointment: {
-          id: number;
-          date: Date;
-          startsAt: Date | null;
-          endsAt: Date | null;
-          timeZone: string | null;
-          status: AppointmentStatus;
-        };
-
-        if (existingAppointment) {
-          appointment = existingAppointment;
-          if (existingAppointment.startsAt === null && existingAppointment.endsAt === null) {
-            const legacyInstants = appointmentInstants(
-              existingAppointment.date,
-              existingAppointment.startMin,
-              service.durationMin,
-              existingAppointment.timeZone ?? "UTC",
-            );
-            appointment = await tx.appointment.update({
-              where: { id: existingAppointment.id },
-              data: {
-                timeZone: existingAppointment.timeZone ?? "UTC",
-                startsAt: legacyInstants.startsAt,
-                endsAt: legacyInstants.endsAt,
-                endMin: legacyInstants.endMin,
-              },
-              select: {
-                id: true,
-                date: true,
-                startsAt: true,
-                endsAt: true,
-                timeZone: true,
-                status: true,
-              },
-            });
-          } else if (
-            existingAppointment.startsAt === null ||
-            existingAppointment.endsAt === null ||
-            existingAppointment.timeZone === null
-          ) {
-            throw new Error(
-              `[SEED] La cita existente ${existingAppointment.id} tiene datos temporales incompletos.`,
-            );
-          }
-        } else {
-          const instants = appointmentInstants(
-            app.date,
-            app.startMin,
-            service.durationMin,
-            professional.timeZone,
-          );
-          appointment = await tx.appointment.create({
-            data: {
-              clientProfileId: clientProfile.id,
-              professionalProfileId: professional.id,
-              serviceId: service.id,
-              date: app.date,
-              startMin: app.startMin,
-              endMin: instants.endMin,
-              timeZone: professional.timeZone,
-              startsAt: instants.startsAt,
-              endsAt: instants.endsAt,
-              status: app.status,
-              payment: app.payment,
-              notes: app.notes ?? null,
-            },
-            select: {
-              id: true,
-              date: true,
-              startsAt: true,
-              endsAt: true,
-              timeZone: true,
-              status: true,
-            },
-          });
-        }
 
         const existingNotification = await tx.notification.findFirst({
           where: {

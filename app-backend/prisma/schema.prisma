@@ -470,6 +470,17 @@ model Appointment {
   endsAt                DateTime? @db.Timestamptz(3)
   status                AppointmentStatus @default(PENDING)
   payment               PaymentStatus     @default(PENDING)
+  serviceNameSnapshot           String?
+  serviceDescriptionSnapshot    String?
+  servicePriceSnapshot          Decimal?         @db.Decimal(10, 2)
+  serviceCurrencySnapshot       String?
+  serviceDurationMinSnapshot    Int?
+  professionalNameSnapshot      String?
+  professionalLastNameSnapshot  String?
+  tenantIdSnapshot              Int?
+  affiliationIdSnapshot         Int?
+  snapshotStatus                AppointmentSnapshotStatus @default(LEGACY_UNVERIFIED)
+  creationSource                AppointmentCreationSource  @default(LEGACY_UNKNOWN)
   notes                 String?
   createdAt             DateTime          @default(now())
   updatedAt             DateTime          @updatedAt
@@ -627,6 +638,17 @@ enum PaymentStatus {
   PENDING
   CONFIRMED
   FAILED
+}
+
+enum AppointmentSnapshotStatus {
+  VERIFIED
+  LEGACY_UNVERIFIED
+}
+
+enum AppointmentCreationSource {
+  APPLICATION
+  DEMO_SEED
+  LEGACY_UNKNOWN
 }
 
 /// Preferencias de UI

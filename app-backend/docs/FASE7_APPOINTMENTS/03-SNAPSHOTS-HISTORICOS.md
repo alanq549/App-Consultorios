@@ -1,5 +1,9 @@
 # Misión 2 — Snapshots históricos
 
+## Estado de implementación
+
+**`CLOSED / VALIDACIÓN COMPLETA` (2026-11-19).** Se agregaron snapshots comerciales/contextuales `VERIFIED` en reservas autenticadas y guest usando `CatalogReader` dentro de la transacción; legacy permanece `LEGACY_UNVERIFIED` y su valor de servicio se marca `CURRENT_REFERENCE`; solo seed nuevo recibe `DEMO_SEED`; la identidad del fixture incluye fecha civil; una cita reutilizada conserva snapshots y origen; y la base rechaza snapshots verificados incompletos. El dry-run de [appointment-snapshot-preflight.sql](../../prisma/diagnostics/appointment-snapshot-preflight.sql) reporta conteos/nulidad sin sintetizar historia. Evidencia: migración aplicada a PostgreSQL Neon de test aislado; integraciones PostgreSQL y Redis seleccionadas pasaron 32/32; suite backend completa 765/765; build backend y frontend; typecheck frontend. El owner confirmó que el host Redis actual es exclusivo de test; Vitest sigue requiriendo `TEST_REDIS_URL` y `TEST_REDIS_HOST` y nunca cae a `REDIS_URL`. No se expone `creationSource` en DTO público.
+
 ## Objetivo
 
 Evitar que una cita cambie de significado cuando se editen ofertas, perfiles o afiliaciones.

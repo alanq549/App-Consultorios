@@ -31,6 +31,7 @@ export type AppointmentResponseDTO = {
   endMin: number;
   notes?: string | null;
   status: AppointmentStatus;
+  snapshotStatus: "VERIFIED" | "LEGACY_UNVERIFIED";
   service: {
     id: number;
     name: string;
@@ -38,6 +39,8 @@ export type AppointmentResponseDTO = {
     durationMin: number;
     /// D7: el backend expone el precio como string decimal de exactamente dos posiciones (ej. `"250.00"`).
     price: string;
+    currency: string;
+    valueSource: "HISTORICAL_SNAPSHOT" | "CURRENT_REFERENCE";
   };
   professional: {
     id: number;

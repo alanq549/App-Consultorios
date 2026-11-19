@@ -9,6 +9,7 @@ import { lockServiceRowForUpdate } from "@/shared/database/service-row-lock";
 import { lockProfessionalProfileForUpdate } from "@/shared/database/professional-profile-row-lock";
 import { AppError } from "@/shared/errors/AppError";
 import { AppointmentParticipant } from "./domain/appointment-participant";
+import { createAppointmentSnapshot } from "./domain/appointment-snapshot";
 import { calculateGuestEligibility } from "./domain/guest-retention";
 import {
   AppointmentResponseDTO,
@@ -123,6 +124,15 @@ export class AppointmentService {
       }
 
       const timeZone = await this.resolveProfileTimeZone(db, data.professionalProfileId);
+      const professionalSnapshot = await this.loadProfessionalSnapshot(
+        db,
+        data.professionalProfileId,
+      );
+      const snapshot = createAppointmentSnapshot({
+        service,
+        professional: professionalSnapshot,
+        tenantId,
+      });
 
       const civil = this.parseCivilDateOrThrow(data.date);
       const appointmentDate = civilDateToUtcMidnight(civil);
@@ -183,6 +193,9 @@ export class AppointmentService {
             startsAt,
             endsAt,
             notes: data.notes,
+            ...snapshot,
+            snapshotStatus: "VERIFIED",
+            creationSource: "APPLICATION",
           },
           include: {
             professional: {
@@ -269,6 +282,15 @@ export class AppointmentService {
     }
 
     const timeZone = await this.resolveProfileTimeZone(db, professionalProfileId);
+    const professionalSnapshot = await this.loadProfessionalSnapshot(
+      db,
+      professionalProfileId,
+    );
+    const snapshot = createAppointmentSnapshot({
+      service,
+      professional: professionalSnapshot,
+      tenantId,
+    });
 
     const civil = this.parseCivilDateOrThrow(data.date);
     const appointmentDate = civilDateToUtcMidnight(civil);
@@ -331,6 +353,9 @@ export class AppointmentService {
           startsAt,
           endsAt,
           notes: data.notes,
+          ...snapshot,
+          snapshotStatus: "VERIFIED",
+          creationSource: "APPLICATION",
         },
         include: {
           professional: {
@@ -677,6 +702,20 @@ export class AppointmentService {
     return timeZone;
   }
 
+  private static async loadProfessionalSnapshot(
+    db: Db,
+    professionalProfileId: number,
+  ): Promise<{ name: string; lastName: string | null }> {
+    const profile = await db.professionalProfile.findUnique({
+      where: { id: professionalProfileId },
+      select: { name: true, lastName: true },
+    });
+    if (!profile) {
+      throw new AppError("Perfil profesional no encontrado", 404);
+    }
+    return { name: profile.name, lastName: profile.lastName };
+  }
+
   /// Descompone la fecha civil validando que sea un día de calendario real.
   private static parseCivilDateOrThrow(date: string): CivilDate {
     try {
@@ -853,13 +892,26 @@ export class AppointmentService {
     /// D7: el precio se expone como string decimal de exactamente dos posiciones. Desde el
     /// contrato es ya el valor exacto; desde el `Decimal(10,2)` se formatea sin aritmética de
     /// punto flotante.
-    const service = serviceSnapshot
+    const hasVerifiedSnapshot = appointment.snapshotStatus === "VERIFIED";
+    const service = hasVerifiedSnapshot
+      ? {
+          id: appointment.serviceId,
+          name: appointment.serviceNameSnapshot,
+          description: appointment.serviceDescriptionSnapshot,
+          durationMin: appointment.serviceDurationMinSnapshot,
+          price: appointment.servicePriceSnapshot.toFixed(2),
+          currency: appointment.serviceCurrencySnapshot,
+          valueSource: "HISTORICAL_SNAPSHOT" as const,
+        }
+      : serviceSnapshot
       ? {
           id: serviceSnapshot.id,
           name: serviceSnapshot.name,
           description: serviceSnapshot.description,
           durationMin: serviceSnapshot.durationMin,
           price: serviceSnapshot.price,
+          currency: serviceSnapshot.currency,
+          valueSource: "HISTORICAL_SNAPSHOT" as const,
         }
       : {
           id: appointment.service.id,
@@ -867,6 +919,8 @@ export class AppointmentService {
           description: appointment.service.description,
           durationMin: appointment.service.durationMin,
           price: appointment.service.price.toFixed(2),
+          currency: "MXN",
+          valueSource: "CURRENT_REFERENCE" as const,
         };
 
     return {
@@ -876,11 +930,16 @@ export class AppointmentService {
       endMin: appointment.endMin,
       notes: appointment.notes,
       status: appointment.status,
+      snapshotStatus: appointment.snapshotStatus ?? "LEGACY_UNVERIFIED",
       service,
       professional: {
         id: appointment.professional.id,
-        name: appointment.professional.name,
-        lastName: appointment.professional.lastName,
+        name: hasVerifiedSnapshot
+          ? appointment.professionalNameSnapshot
+          : appointment.professional.name,
+        lastName: hasVerifiedSnapshot
+          ? appointment.professionalLastNameSnapshot
+          : appointment.professional.lastName,
         phone: appointment.professional.phone,
         avatar: appointment.professional.avatar,
         specialty: specialty

@@ -493,6 +493,116 @@ describe("Citas multi-tenant — reserva y disponibilidad", () => {
 
   // -------------------- Lecturas propias --------------------
 
+  it("marca las citas sin snapshot como referencia actual, no como dato histórico", async () => {
+    const startsAt = new Date(`${futureDate}T15:00:00.000Z`);
+    const created = await prisma.appointment.create({
+      data: {
+        clientProfileId,
+        professionalProfileId: profileA,
+        serviceId: serviceA,
+        date: new Date(`${futureDate}T00:00:00.000Z`),
+        startMin: 900,
+        endMin: 930,
+        timeZone: "UTC",
+        startsAt,
+        endsAt: new Date(startsAt.getTime() + 30 * 60_000),
+      },
+      select: { id: true, creationSource: true, snapshotStatus: true },
+    });
+
+    expect(created).toMatchObject({
+      creationSource: "LEGACY_UNKNOWN",
+      snapshotStatus: "LEGACY_UNVERIFIED",
+    });
+
+    const history = await request(app)
+      .get("/api/appointments/history")
+      .set("Authorization", `Bearer ${clientToken}`);
+    const legacy = history.body.find((item: { id: number }) => item.id === created.id);
+
+    expect(history.status).toBe(200);
+    expect(legacy).toMatchObject({
+      snapshotStatus: "LEGACY_UNVERIFIED",
+      service: {
+        valueSource: "CURRENT_REFERENCE",
+        name: `Servicio A ${suffix}`,
+        price: "250.50",
+        currency: "MXN",
+      },
+    });
+  });
+
+  it("persiste y lee el snapshot original aunque cambien Catalog y el perfil", async () => {
+    const response = await request(app)
+      .post("/api/appointments/create")
+      .set("Authorization", `Bearer ${clientToken}`)
+      .set(TENANT_HEADER, String(tenantA))
+      .send({
+        professionalProfileId: profileA,
+        serviceId: serviceA,
+        date: futureDate,
+        startMin: 960,
+      });
+
+    expect(response.status).toBe(201);
+    expect(response.body.snapshotStatus).toBe("VERIFIED");
+    expect(response.body).not.toHaveProperty("creationSource");
+    expect(response.body.service).toMatchObject({
+      name: `Servicio A ${suffix}`,
+      description: "Servicio de prueba",
+      durationMin: 30,
+      price: "250.50",
+      currency: "MXN",
+    });
+
+    const originalProfile = await prisma.professionalProfile.findUniqueOrThrow({
+      where: { id: profileA },
+      select: { name: true, lastName: true },
+    });
+    try {
+      await prisma.service.update({
+        where: { id: serviceA },
+        data: { name: "Nombre actualizado", description: "Descripción nueva" },
+      });
+      await prisma.professionalProfile.update({
+        where: { id: profileA },
+        data: { name: "Nombre profesional nuevo", lastName: "Apellido nuevo" },
+      });
+
+      const history = await request(app)
+        .get("/api/appointments/history")
+        .set("Authorization", `Bearer ${clientToken}`);
+      const historical = history.body.find((item: { id: number }) => item.id === response.body.id);
+
+      expect(history.status).toBe(200);
+      expect(historical.snapshotStatus).toBe("VERIFIED");
+      expect(historical.service).toMatchObject({
+        name: `Servicio A ${suffix}`,
+        description: "Servicio de prueba",
+        durationMin: 30,
+        price: "250.50",
+        currency: "MXN",
+      });
+      expect(historical.professional).toMatchObject({ name: "Profesional a", lastName: null });
+
+      const persisted = await prisma.appointment.findUniqueOrThrow({ where: { id: response.body.id } });
+      expect(persisted).toMatchObject({
+        serviceCurrencySnapshot: "MXN",
+        serviceDurationMinSnapshot: 30,
+        snapshotStatus: "VERIFIED",
+        creationSource: "APPLICATION",
+        tenantIdSnapshot: tenantA,
+      });
+      expect(persisted.servicePriceSnapshot?.toFixed(2)).toBe("250.50");
+    } finally {
+      await prisma.service.update({
+        where: { id: serviceA },
+        data: { name: `Servicio A ${suffix}`, description: "Servicio de prueba", price: "250.50", durationMin: 30 },
+      });
+      await prisma.professionalProfile.update({ where: { id: profileA }, data: originalProfile });
+    }
+  });
+
   it("devuelve al cliente sólo sus propias citas sin exigir selector de tenant", async () => {
     const response = await request(app)
       .get("/api/appointments/history")
