@@ -37,4 +37,22 @@ router.get(
   AppointmentsController.availability,
 );
 
+// Endpoints de retención y legal hold de invitados (D0-12):
+// Exigen autenticación; la autorización se valida a nivel de capabilities de plataforma en el caso de uso.
+router.post(
+  "/guests/:guestId/hold",
+  authMiddleware,
+  AppointmentsController.applyLegalHold,
+);
+router.post(
+  "/guests/:guestId/release",
+  authMiddleware,
+  AppointmentsController.releaseLegalHold,
+);
+router.post(
+  "/guests/:guestId/retry",
+  authMiddleware,
+  AppointmentsController.retryRetentionJob,
+);
+
 export default router;

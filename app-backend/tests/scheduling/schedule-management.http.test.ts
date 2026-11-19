@@ -42,6 +42,7 @@ describe("Gestión de horarios — contrato HTTP del titular (DB real)", () => {
   let profileA: number;
   let profileB: number;
   let serviceA: number;
+  let participantGuestId: number;
   let tokenA: string;
 
   const userIds: number[] = [];
@@ -120,6 +121,7 @@ describe("Gestión de horarios — contrato HTTP del titular (DB real)", () => {
     const date = nextCivilDateFor(dayOfWeek);
     const appointment = await prisma.appointment.create({
       data: {
+        guestId: participantGuestId,
         professionalProfileId: profileA,
         serviceId: serviceA,
         date,
@@ -145,6 +147,7 @@ describe("Gestión de horarios — contrato HTTP del titular (DB real)", () => {
   ): Promise<number> {
     const appointment = await prisma.appointment.create({
       data: {
+        guestId: participantGuestId,
         professionalProfileId: profileA,
         serviceId: serviceA,
         date,
@@ -171,6 +174,10 @@ describe("Gestión de horarios — contrato HTTP del titular (DB real)", () => {
         select: { id: true },
       })
     ).id;
+    participantGuestId = (await prisma.guestClient.create({
+      data: { name: `Schedule fixture ${suffix}`, email: `schedule-fixture-${suffix}@test.invalid` },
+      select: { id: true },
+    })).id;
 
     const professionalA = await seedProfessional("a");
     profileA = professionalA.profileId;
@@ -205,6 +212,7 @@ describe("Gestión de horarios — contrato HTTP del titular (DB real)", () => {
     await prisma.appointment.deleteMany({
       where: { professionalProfileId: { in: profileIds } },
     });
+    if (participantGuestId) await prisma.guestClient.deleteMany({ where: { id: participantGuestId } });
     await prisma.schedule.deleteMany({
       where: { profileId: { in: profileIds } },
     });
@@ -490,6 +498,7 @@ describe("Gestión de horarios — contrato HTTP del titular (DB real)", () => {
     canonicalDate.setUTCHours(0, 0, 0, 0);
     await prisma.appointment.create({
       data: {
+        guestId: participantGuestId,
         professionalProfileId: profileA,
         serviceId: serviceA,
         date: canonicalDate,

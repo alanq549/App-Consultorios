@@ -13,6 +13,7 @@
 ///    profesional no está afiliado) y procesa una fecha válida en formato calendario `YYYY-MM-DD`.
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import crypto from "crypto";
 import request from "supertest";
 import prisma from "@/shared/database/prisma";
 import app from "@/app";
@@ -23,6 +24,7 @@ const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 /// Encabezado de transporte del selector de tenant.
 const TENANT_HEADER = "X-Tenant-ID";
+const newIdempotencyKey = () => crypto.randomBytes(32).toString("base64url");
 
 const tokenService = new JwtAccessTokenService();
 
@@ -44,6 +46,7 @@ describe("Citas multi-tenant — reserva y disponibilidad", () => {
   let dualServiceId: number;
 
   let clientUserId: number;
+  let clientProfileId: number;
   let clientToken: string;
 
   let futureDate: string;
@@ -217,9 +220,11 @@ describe("Citas multi-tenant — reserva y disponibilidad", () => {
     clientUserId = clientUser.id;
     userIds.push(clientUser.id);
 
-    await prisma.clientProfile.create({
+    const clientProfile = await prisma.clientProfile.create({
       data: { userId: clientUser.id, name: "Cliente de prueba" },
+      select: { id: true },
     });
+    clientProfileId = clientProfile.id;
 
     clientToken = tokenService.sign({ id: clientUser.id, role: "CLIENT" });
 
@@ -235,6 +240,7 @@ describe("Citas multi-tenant — reserva y disponibilidad", () => {
     });
 
     if (guestIds.length > 0) {
+      await prisma.guestRetention.deleteMany({ where: { guestId: { in: guestIds } } });
       await prisma.guestClient.deleteMany({ where: { id: { in: guestIds } } });
     }
     if (serviceIds.length > 0) {
@@ -328,6 +334,7 @@ describe("Citas multi-tenant — reserva y disponibilidad", () => {
     const response = await request(app)
       .post("/api/appointments/create-guest")
       .set(TENANT_HEADER, String(tenantB))
+      .set("Idempotency-Key", newIdempotencyKey())
       .send({
         professionalProfileId: profileA,
         serviceId: serviceA,
@@ -342,6 +349,7 @@ describe("Citas multi-tenant — reserva y disponibilidad", () => {
   it("rechaza la creación de cita de invitado sin selector de tenant", async () => {
     const response = await request(app)
       .post("/api/appointments/create-guest")
+      .set("Idempotency-Key", newIdempotencyKey())
       .send({
         professionalProfileId: profileA,
         serviceId: serviceA,
@@ -359,6 +367,7 @@ describe("Citas multi-tenant — reserva y disponibilidad", () => {
     const response = await request(app)
       .post("/api/appointments/create-guest")
       .set(TENANT_HEADER, String(tenantA))
+      .set("Idempotency-Key", newIdempotencyKey())
       .send({
         professionalProfileId: profileA,
         serviceId: serviceA,
@@ -607,6 +616,7 @@ describe("Citas multi-tenant — reserva y disponibilidad", () => {
     // falla cerrada ante esa misma fila, rechazaría.
     const unreconciled = await prisma.appointment.create({
       data: {
+        clientProfileId,
         professionalProfileId: profileA,
         serviceId: serviceA,
         // Medianoche UTC + 12 h → no canónica.

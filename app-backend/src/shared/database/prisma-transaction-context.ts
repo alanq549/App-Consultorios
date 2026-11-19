@@ -68,8 +68,10 @@ export function extractPrismaClientFromContext(
 }
 
 export class PrismaTransactionRunner implements TransactionRunner {
+  constructor(private readonly client: typeof prisma = prisma) {}
+
   async run<T>(fn: (tx: TransactionContext) => Promise<T>): Promise<T> {
-    return (prisma.$transaction as any)(async (txClient: Prisma.TransactionClient) => {
+    return (this.client.$transaction as any)(async (txClient: Prisma.TransactionClient) => {
       const txContext = createPrismaTransactionContext(txClient);
       return fn(txContext);
     });

@@ -1,6 +1,7 @@
 // src/modules/appointments/appointment.worker.ts
 import cron from "node-cron";
 import { processAppointmentLifecycle } from "./appointment-lifecycle";
+import { appointmentsContainer } from "@/app.wiring";
 
 /* import { Queue, Worker } from "bullmq";
 import IORedis from "ioredis";
@@ -54,4 +55,27 @@ cron.schedule("* * * * *", async () => {
     console.error("❌ Error al procesar el ciclo de vida de las citas", error)
   }
 })
+
+// Función ejecutable para procesamiento de retención guest por lotes (D0-12)
+export async function runGuestRetentionJob(batchSize = 50, leaseDurationMinutes = 5) {
+  return appointmentsContainer.processGuestRetentionBatchUseCase.execute({
+    batchSize,
+    leaseDurationMinutes,
+  });
+}
+
+// Cron job para retención y anonimización de datos de invitados (D0-12)
+// Se ejecuta periódicamente cada 5 minutos procesando lotes de invitados elegibles y renovando leases
+cron.schedule("*/5 * * * *", async () => {
+  try {
+    const result = await runGuestRetentionJob(50, 5);
+    if (result.processedCount > 0) {
+      console.log(
+        `[Worker] Retención procesada: ${result.anonymizedCount} anonimizados, ${result.skippedCount} omitidos/hold, ${result.failedCount} fallidos`,
+      );
+    }
+  } catch (error) {
+    console.error("❌ Error en job de retención de invitados:", error);
+  }
+});
 

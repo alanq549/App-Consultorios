@@ -28,8 +28,14 @@ import { NotificationService } from "@/modules/notifications/notifications.servi
 import { createAdminRouter } from "@/modules/admin/admin.routes";
 import { createProfessionalProfileRouter } from "@/modules/users/professionalprofile/professionalprofile.routes";
 import { AuthService } from "@/modules/auth/auth.service";
+import IORedis from "ioredis";
 import { AppointmentService } from "@/modules/appointments/appointments.service";
+import { createAppointmentsCompositionRoot } from "@/modules/appointments/appointments.wiring";
 import { createSchedulingCompositionRoot } from "@/modules/scheduling/scheduling.wiring";
+import { validateHmacConfiguration } from "@/modules/appointments/application/use-cases/idempotency/payload-hasher";
+
+// Valida claves y versión activa al cargar el composition root, antes de aceptar reservas.
+validateHmacConfiguration();
 
 // ── 1. Infraestructura de Profiles consumida por Catalog ─────────────────────
 const affiliationChecker = new PrismaActiveAffiliationChecker();
@@ -139,4 +145,19 @@ AuthService.injectDependencies({ catalogTaxonomy: catalogTaxonomyService });
 AppointmentService.injectDependencies({
   catalogReader: catalogContainer.catalogReader,
   availability: schedulingContainer.getAvailability,
+});
+
+// Cliente Redis distribuido para rate limiting y colas de citas (D0-2)
+const redisUrl = process.env.REDIS_URL;
+const redisClient = redisUrl
+  ? new IORedis(redisUrl, {
+      maxRetriesPerRequest: 1,
+      lazyConnect: true,
+      enableOfflineQueue: false,
+    })
+  : null;
+
+export const appointmentsContainer = createAppointmentsCompositionRoot({
+  redisClient,
+  allowInMemoryFallback: process.env.NODE_ENV === "test",
 });

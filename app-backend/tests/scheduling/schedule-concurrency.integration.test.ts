@@ -679,6 +679,7 @@ describe("Integración Scheduling: serialización de gestión de horarios por el
       const blockId = await createBlock(dayOfWeek, 480, 660);
       await prisma.appointment.create({
         data: {
+          clientProfileId,
           professionalProfileId,
           serviceId,
           date: new Date(`${civilDate}T00:00:00.000Z`),

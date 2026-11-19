@@ -6,27 +6,125 @@ import {
   CreateGuestAppointmentSchema,
   UpdateAppointmentStatusSchema,
 } from "./appointments.dto";
-import prisma from "@/shared/database/prisma";
 import {
   parseCivilDate,
   InvalidCivilDateError,
 } from "@/shared/time/zoned-datetime";
 import { mapScheduleErrorToHttp } from "@/modules/scheduling";
+import { ClientProfileLookupPort } from "./application/ports/client-profile-lookup.port";
+import { CreateGuestAppointmentUseCase } from "./application/use-cases/guest/create-guest-appointment.use-case";
+import { ApplyGuestLegalHoldUseCase } from "./application/use-cases/retention/apply-guest-legal-hold.use-case";
+import { ReleaseGuestLegalHoldUseCase } from "./application/use-cases/retention/release-guest-legal-hold.use-case";
+import { RetryGuestRetentionJobUseCase } from "./application/use-cases/retention/retry-guest-retention-job.use-case";
+import { ClientProfileNotFoundError } from "./domain/appointment-errors";
+import { PrismaClientProfileLookup } from "./infrastructure/prisma/prisma-client-profile-lookup";
+import { PrismaIdempotencyRepository } from "./infrastructure/prisma/prisma-idempotency-repository";
+import { PrismaGuestRetentionRepository } from "./infrastructure/prisma/prisma-guest-retention-repository";
+import { RedisDistributedRateLimiter } from "./infrastructure/rate-limiter/redis-distributed-rate-limiter";
+import { PlatformRetentionAuthorization } from "./infrastructure/auth/platform-retention-authorization";
+import { PrismaTransactionRunner } from "@/shared/database/prisma-transaction-context";
+
+export interface AppointmentsControllerDependencies {
+  clientProfileLookup: ClientProfileLookupPort;
+  createGuestAppointmentUseCase: CreateGuestAppointmentUseCase;
+  applyGuestLegalHoldUseCase?: ApplyGuestLegalHoldUseCase;
+  releaseGuestLegalHoldUseCase?: ReleaseGuestLegalHoldUseCase;
+  retryGuestRetentionJobUseCase?: RetryGuestRetentionJobUseCase;
+}
 
 export class AppointmentsController {
-  // crear una cita
+  private static dependencies?: AppointmentsControllerDependencies;
+
+  static injectDependencies(deps: AppointmentsControllerDependencies): void {
+    this.dependencies = deps;
+  }
+
+  private static getClientProfileLookup(): ClientProfileLookupPort {
+    if (!this.dependencies?.clientProfileLookup) {
+      this.dependencies = {
+        ...this.dependencies,
+        clientProfileLookup: new PrismaClientProfileLookup(),
+        createGuestAppointmentUseCase:
+          this.dependencies?.createGuestAppointmentUseCase ??
+          AppointmentsController.createDefaultGuestUseCase(),
+      };
+    }
+    return this.dependencies.clientProfileLookup;
+  }
+
+  private static getCreateGuestUseCase(): CreateGuestAppointmentUseCase {
+    if (!this.dependencies?.createGuestAppointmentUseCase) {
+      this.dependencies = {
+        ...this.dependencies,
+        clientProfileLookup:
+          this.dependencies?.clientProfileLookup ?? new PrismaClientProfileLookup(),
+        createGuestAppointmentUseCase: AppointmentsController.createDefaultGuestUseCase(),
+      };
+    }
+    return this.dependencies.createGuestAppointmentUseCase;
+  }
+
+  private static getApplyLegalHoldUseCase(): ApplyGuestLegalHoldUseCase {
+    if (!this.dependencies?.applyGuestLegalHoldUseCase) {
+      const retentionRepo = new PrismaGuestRetentionRepository();
+      const auth = new PlatformRetentionAuthorization();
+      return new ApplyGuestLegalHoldUseCase(retentionRepo, auth);
+    }
+    return this.dependencies.applyGuestLegalHoldUseCase;
+  }
+
+  private static getReleaseLegalHoldUseCase(): ReleaseGuestLegalHoldUseCase {
+    if (!this.dependencies?.releaseGuestLegalHoldUseCase) {
+      const retentionRepo = new PrismaGuestRetentionRepository();
+      const auth = new PlatformRetentionAuthorization();
+      return new ReleaseGuestLegalHoldUseCase(retentionRepo, auth);
+    }
+    return this.dependencies.releaseGuestLegalHoldUseCase;
+  }
+
+  private static getRetryRetentionJobUseCase(): RetryGuestRetentionJobUseCase {
+    if (!this.dependencies?.retryGuestRetentionJobUseCase) {
+      const retentionRepo = new PrismaGuestRetentionRepository();
+      const auth = new PlatformRetentionAuthorization();
+      return new RetryGuestRetentionJobUseCase(retentionRepo, auth);
+    }
+    return this.dependencies.retryGuestRetentionJobUseCase;
+  }
+
+  private static createDefaultGuestUseCase(): CreateGuestAppointmentUseCase {
+    const rateLimiter = new RedisDistributedRateLimiter();
+    const idempotencyRepo = new PrismaIdempotencyRepository();
+    const guestRetentionRepo = new PrismaGuestRetentionRepository();
+
+    return new CreateGuestAppointmentUseCase(
+      rateLimiter,
+      idempotencyRepo,
+      guestRetentionRepo,
+      {
+        book: async (tenantId, data, tx) => {
+          return AppointmentService.createGuestBooking(
+            data.professionalProfileId,
+            data,
+            tenantId,
+            tx,
+          );
+        },
+      },
+      new PrismaTransactionRunner(),
+    );
+  }
+
+  // Crear una cita autenticada (cliente)
   static async create(req: Request, res: Response, next: NextFunction) {
     try {
-      // 1️⃣ Obtener el profile real del usuario
-      const clientProfile = await prisma.clientProfile.findUnique({
-        where: { userId: req.user!.id },
-      });
+      // 1️⃣ Obtener el profile real del usuario mediante el puerto (controller no consulta Prisma)
+      const lookup = AppointmentsController.getClientProfileLookup();
+      const clientProfileId = await lookup.findProfileIdByUserId(req.user!.id);
 
-      if (!clientProfile) {
-        throw new Error("Perfil de cliente no existe");
+      if (!clientProfileId) {
+        throw new ClientProfileNotFoundError("Perfil de cliente no existe");
       }
 
-      const clientProfileId = clientProfile.id;
       const tenantId = res.locals.tenantId as number;
 
       // 2️⃣ Validar + tipar con Zod
@@ -39,10 +137,10 @@ export class AppointmentsController {
         tenantId,
       );
 
-      // El profesional no pertenece al tenant seleccionado: respuesta uniforme de no encontrado.
+      // Recurso de reserva no encontrado: respuesta uniforme (D0-2) sin revelar cuál recurso falta.
       if (appointment === null) {
         return res.status(404).json({
-          message: "Perfil profesional no encontrado",
+          message: "No se encontró el profesional o servicio solicitado",
         });
       }
 
@@ -52,36 +150,52 @@ export class AppointmentsController {
     }
   }
 
-  //crear cita para guests (cliente no registrado/ocasional)
+  // Crear cita para guests (cliente no registrado/ocasional)
   static async createGuest(req: Request, res: Response, next: NextFunction) {
     try {
       // Validar la data con Zod (schema para guests)
       const guestData = CreateGuestAppointmentSchema.parse(req.body);
-
-      // 1️⃣ Obtener el professionalProfileId desde la data validada
-      const professionalProfileId = guestData.professionalProfileId;
       const tenantId = res.locals.tenantId as number;
 
-      // 2️⃣ Crear la cita
-      const appointment = await AppointmentService.createGuest(
-        professionalProfileId,
-        guestData,
-        tenantId,
-      );
+      // IP segura y encabezado de idempotencia (D0-2)
+      const ip =
+        req.ip ||
+        (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() ||
+        "127.0.0.1";
+      const idempotencyKey =
+        req.headers["idempotency-key"] || req.headers["Idempotency-Key"];
 
-      if (appointment === null) {
+      const useCase = AppointmentsController.getCreateGuestUseCase();
+      const result = await useCase.execute({
+        tenantId,
+        ip,
+        idempotencyKeyHeader: idempotencyKey,
+        data: guestData,
+      });
+
+      // Recurso de reserva no encontrado: respuesta uniforme (D0-2) sin revelar cuál recurso falta.
+      if (result === null) {
         return res.status(404).json({
-          message: "Perfil profesional no encontrado",
+          message: "No se encontró el profesional o servicio solicitado",
         });
       }
 
-      return res.status(201).json(appointment);
+      // Replay idempotente (D0-2): respuesta mínima sin PII ni snapshots
+      if (result.type === "REPLAY") {
+        res.setHeader("Idempotency-Replayed", "true");
+        return res.status(200).json({
+          appointmentId: result.appointmentId,
+          replayed: true,
+        });
+      }
+
+      return res.status(201).json(result.appointment);
     } catch (err) {
       next(err);
     }
   }
 
-  // actualizar estado de cita (confirmar o cancelar) solo el profesional puede hacer esto
+  // Actualizar estado de cita (confirmar o cancelar) solo el profesional puede hacer esto
   static async updateStatus(req: Request, res: Response, next: NextFunction) {
     try {
       // 1️⃣ Validar autenticación
@@ -134,6 +248,7 @@ export class AppointmentsController {
       next(err);
     }
   }
+
   // GET /api/appointments/availability?professionalId=1&serviceId=2&date=2026-01-14
   static async availability(req: Request, res: Response, next: NextFunction) {
     try {
@@ -146,8 +261,6 @@ export class AppointmentsController {
         return res.status(400).json({ message: "Faltan parámetros" });
       }
 
-      /// D0-1: la disponibilidad se pide para una **fecha civil** (`YYYY-MM-DD`) y se interpreta en
-      /// la zona del profesional, nunca como fecha local del proceso.
       let civil;
       try {
         civil = parseCivilDate(dateStr);
@@ -167,15 +280,67 @@ export class AppointmentsController {
 
       if (slots === null) {
         return res.status(404).json({
-          message: "Perfil profesional no encontrado",
+          message: "No se encontró el profesional o servicio solicitado",
         });
       }
 
       return res.json(slots);
     } catch (err) {
-      /// El cálculo de disponibilidad vive en Scheduling (Misión 4); sus errores de dominio —zona
-      /// sin configurar o citas irresolubles— se traducen a HTTP antes del manejador global.
       next(mapScheduleErrorToHttp(err));
+    }
+  }
+
+  // Endpoints administrativos de Legal Hold y reintentos (D0-12)
+  static async applyLegalHold(req: Request, res: Response, next: NextFunction) {
+    try {
+      const guestId = Number(req.params.guestId);
+      const { reasonCode, reasonText, holdId } = req.body;
+      const useCase = AppointmentsController.getApplyLegalHoldUseCase();
+      const result = await useCase.execute({
+        actorUserId: req.user!.id,
+        guestId,
+        reasonCode,
+        reasonText,
+        holdId,
+      });
+      return res.status(201).json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async releaseLegalHold(req: Request, res: Response, next: NextFunction) {
+    try {
+      const guestId = Number(req.params.guestId);
+      const { holdId, reasonCode, reasonText } = req.body;
+      const useCase = AppointmentsController.getReleaseLegalHoldUseCase();
+      await useCase.execute({
+        actorUserId: req.user!.id,
+        guestId,
+        holdId,
+        reasonCode,
+        reasonText,
+      });
+      return res.status(200).json({ message: "Retención legal liberada exitosamente" });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async retryRetentionJob(req: Request, res: Response, next: NextFunction) {
+    try {
+      const guestId = Number(req.params.guestId);
+      const { reasonCode, reasonText } = req.body;
+      const useCase = AppointmentsController.getRetryRetentionJobUseCase();
+      await useCase.execute({
+        actorUserId: req.user!.id,
+        guestId,
+        reasonCode,
+        reasonText,
+      });
+      return res.status(200).json({ message: "Job de retención reactivado exitosamente" });
+    } catch (err) {
+      next(err);
     }
   }
 }

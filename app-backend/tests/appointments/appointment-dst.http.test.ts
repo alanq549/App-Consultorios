@@ -13,6 +13,7 @@
 /// archivo y comparten el `beforeAll`).
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import crypto from "crypto";
 import request from "supertest";
 import prisma from "@/shared/database/prisma";
 import app from "@/app";
@@ -21,6 +22,7 @@ const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 /// Encabezado de transporte del selector de tenant.
 const TENANT_HEADER = "X-Tenant-ID";
+const newIdempotencyKey = () => crypto.randomBytes(32).toString("base64url");
 
 /// Segundo domingo de marzo (inicio de DST en EE. UU.) con más de 40 días de margen respecto de
 /// `from`.
@@ -144,6 +146,7 @@ describe("Semántica DST — reserva y disponibilidad", () => {
     const response = await request(app)
       .post("/api/appointments/create-guest")
       .set(TENANT_HEADER, String(tenantId))
+      .set("Idempotency-Key", newIdempotencyKey())
       .send({
         professionalProfileId: profileId,
         serviceId,
@@ -191,6 +194,7 @@ describe("Semántica DST — reserva y disponibilidad", () => {
     const response = await request(app)
       .post("/api/appointments/create-guest")
       .set(TENANT_HEADER, String(tenantId))
+      .set("Idempotency-Key", newIdempotencyKey())
       .send({
         professionalProfileId: profileId,
         serviceId,

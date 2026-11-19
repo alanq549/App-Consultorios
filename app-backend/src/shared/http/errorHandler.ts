@@ -22,6 +22,9 @@ export function errorHandler(
 
   // Maneja errores de negocio conocidos creados con nuestra clase AppError
   if (err instanceof AppError) {
+    if ("retryAfterSeconds" in err && typeof (err as any).retryAfterSeconds === "number") {
+      res.setHeader("Retry-After", String((err as any).retryAfterSeconds));
+    }
     return res.status(err.statusCode).json({
       message: err.message,
     });

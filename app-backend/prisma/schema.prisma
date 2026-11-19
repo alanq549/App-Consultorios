@@ -441,6 +441,9 @@ model GuestClient {
   updatedAt DateTime @updatedAt
 
   appointments Appointment[]
+  retention    GuestRetention?
+  holdEvents   GuestRetentionHoldEvent[]
+  jobAudits    GuestRetentionJobAudit[]
 
   @@index([email])
   @@index([phone])
@@ -471,12 +474,13 @@ model Appointment {
   createdAt             DateTime          @default(now())
   updatedAt             DateTime          @updatedAt
 
-  clientProfile ClientProfile?      @relation(fields: [clientProfileId], references: [id], onDelete: SetNull)
-  guest         GuestClient?        @relation(fields: [guestId], references: [id], onDelete: SetNull)
+  clientProfile ClientProfile?      @relation(fields: [clientProfileId], references: [id], onDelete: Restrict)
+  guest         GuestClient?        @relation(fields: [guestId], references: [id], onDelete: Restrict)
   service       Service             @relation(fields: [serviceId], references: [id])
   professional  ProfessionalProfile @relation(fields: [professionalProfileId], references: [id])
   review        Review?
   notifications Notification[]
+  idempotencyRecords GuestIdempotencyRecord[]
 
   /// D0-5 (Fase 6, Misión 5): la unicidad legacy `@@unique([professionalProfileId, date, startMin])`
   /// fue retirada. La garantía de no solapamiento vive en la constraint PostgreSQL
@@ -659,4 +663,93 @@ enum NotificationType {
   APPOINTMENT_STATUS_CHANGED
   REVIEW_REQUEST
   SYSTEM
+}
+
+/// ── Fase 7: Appointments / Guest & Idempotency ─────────────────────────────
+
+enum GuestRetentionStatus {
+  PENDING
+  LEASED
+  ANONYMIZED
+  FAILED
+}
+
+enum GuestRetentionHoldAction {
+  HOLD
+  RELEASE
+}
+
+enum GuestIdempotencyState {
+  PROCESSING
+  COMPLETED
+}
+
+model GuestRetention {
+  id            Int                  @id @default(autoincrement())
+  guestId       Int                  @unique
+  eligibleAt    DateTime?            @db.Timestamptz(3)
+  status        GuestRetentionStatus @default(PENDING)
+  leaseToken    String?
+  leaseUntil    DateTime?            @db.Timestamptz(3)
+  attemptCount  Int                  @default(0)
+  nextAttemptAt DateTime?            @db.Timestamptz(3)
+  lastAttemptAt DateTime?            @db.Timestamptz(3)
+  lastErrorCode String?
+  anonymizedAt  DateTime?            @db.Timestamptz(3)
+  createdAt     DateTime             @default(now())
+  updatedAt     DateTime             @updatedAt
+
+  guest         GuestClient          @relation(fields: [guestId], references: [id], onDelete: Restrict)
+
+  @@index([status, nextAttemptAt])
+}
+
+model GuestRetentionHoldEvent {
+  id         Int                      @id @default(autoincrement())
+  holdId     String
+  guestId    Int
+  action     GuestRetentionHoldAction
+  actorRef   String
+  reasonCode String
+  reasonText String?
+  occurredAt DateTime                 @default(now()) @db.Timestamptz(3)
+
+  guest      GuestClient              @relation(fields: [guestId], references: [id], onDelete: Restrict)
+
+  @@index([guestId])
+  @@index([holdId])
+}
+
+model GuestRetentionJobAudit {
+  id                   Int         @id @default(autoincrement())
+  guestId              Int
+  action               String
+  actorRef             String
+  reasonCode           String
+  reasonText           String?
+  occurredAt           DateTime    @default(now()) @db.Timestamptz(3)
+  previousAttemptCount Int
+
+  guest                GuestClient @relation(fields: [guestId], references: [id], onDelete: Restrict)
+
+  @@index([guestId])
+}
+
+model GuestIdempotencyRecord {
+  id                    Int                   @id @default(autoincrement())
+  tenantId              Int
+  operation             String
+  keyHash               String
+  payloadHash           String
+  payloadHashKeyVersion Int                   @default(1)
+  state                 GuestIdempotencyState @default(PROCESSING)
+  appointmentId         Int?
+  expiresAt             DateTime              @db.Timestamptz(3)
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
+
+  appointment           Appointment?          @relation(fields: [appointmentId], references: [id], onDelete: SetNull)
+
+  @@unique([tenantId, operation, keyHash])
+  @@index([expiresAt])
 }

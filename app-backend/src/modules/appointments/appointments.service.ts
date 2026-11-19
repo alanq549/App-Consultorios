@@ -3,10 +3,13 @@ import prisma from "@/shared/database/prisma";
 import {
   PrismaTransactionRunner,
   extractPrismaClientFromContext,
+  TransactionContext,
 } from "@/shared/database/prisma-transaction-context";
 import { lockServiceRowForUpdate } from "@/shared/database/service-row-lock";
 import { lockProfessionalProfileForUpdate } from "@/shared/database/professional-profile-row-lock";
 import { AppError } from "@/shared/errors/AppError";
+import { AppointmentParticipant } from "./domain/appointment-participant";
+import { calculateGuestEligibility } from "./domain/guest-retention";
 import {
   AppointmentResponseDTO,
   CreateAppointmentDTO,
@@ -161,10 +164,14 @@ export class AppointmentService {
       ///
       /// D0-5: la constraint EXCLUDE de la base es la autoridad final; si una escritura concurrente
       /// se cuela entre `validateOverlap` y el INSERT, se traduce a 409 (no a un 500).
+      // Invariante de dominio D0-1: regla del participante XOR
+      const participant = AppointmentParticipant.fromClient(clientProfileId);
+
       const created = await this.persistAppointment(() =>
         db.appointment.create({
           data: {
-            clientProfileId,
+            clientProfileId: participant.clientProfileId,
+            guestId: null,
             professionalProfileId: data.professionalProfileId,
             serviceId: data.serviceId,
             date: appointmentDate,
@@ -226,131 +233,157 @@ export class AppointmentService {
     return this.mapToDTO(appointment, false, service);
   }
 
-  // Crear cita para guest
+  // Crear cita para guest (reserva interna completa con guestId y endsAt)
+  static async createGuestBooking(
+    professionalProfileId: number,
+    data: CreateGuestAppointmentDTO,
+    tenantId: number,
+    tx?: TransactionContext,
+  ): Promise<{
+    appointment: AppointmentResponseDTO;
+    guestId: number;
+    endsAt: Date;
+  } | null> {
+    if (!tx) {
+      return transactionRunner.run((innerTx) =>
+        this.createGuestBooking(professionalProfileId, data, tenantId, innerTx),
+      );
+    }
+
+    const catalogReader = AppointmentService.getCatalogReader();
+    const db = extractPrismaClientFromContext(tx) as Db;
+
+    /// D0-9: mismo orden que el flujo regular — lock de perfil primero, luego el de la oferta.
+    await lockProfessionalProfileForUpdate(professionalProfileId, tx);
+    await lockServiceRowForUpdate(data.serviceId, tx);
+
+    const service = await catalogReader.getBookableService(
+      data.serviceId,
+      professionalProfileId,
+      tenantId,
+      tx,
+    );
+
+    if (!service) {
+      return null;
+    }
+
+    const timeZone = await this.resolveProfileTimeZone(db, professionalProfileId);
+
+    const civil = this.parseCivilDateOrThrow(data.date);
+    const appointmentDate = civilDateToUtcMidnight(civil);
+    const { startMin, endMin, startsAt, endsAt } =
+      this.resolveReservationInstants(
+        civil,
+        data.startMin,
+        service.durationMin,
+        timeZone,
+      );
+
+    const now = new Date();
+
+    if (startsAt <= now) {
+      throw new AppError("No puedes crear citas en el pasado", 400);
+    }
+
+    await this.validateSchedule(
+      professionalProfileId,
+      civil,
+      timeZone,
+      startMin,
+      startsAt,
+      endsAt,
+      db,
+    );
+
+    await this.validateOverlap(
+      professionalProfileId,
+      appointmentDate,
+      startsAt,
+      endsAt,
+      db,
+    );
+
+    // D0-2: sin deduplicar por email/nombre — cada reserva guest genera su identidad independiente
+    const guest = await db.guestClient.create({
+      data: {
+        name: data.guestName,
+        email: data.guestEmail ?? null,
+        phone: data.guestPhone ?? null,
+      },
+    });
+
+    // Invariante de dominio D0-1: participante XOR
+    const participant = AppointmentParticipant.fromGuest(guest.id);
+
+    const created = await this.persistAppointment(() =>
+      db.appointment.create({
+        data: {
+          guestId: participant.guestId,
+          clientProfileId: null,
+          professionalProfileId,
+          serviceId: data.serviceId,
+          date: appointmentDate,
+          startMin,
+          endMin,
+          /// Snapshot de zona e instantes autoritativos (D0-1).
+          timeZone,
+          startsAt,
+          endsAt,
+          notes: data.notes,
+        },
+        include: {
+          professional: {
+            include: {
+              user: true,
+              specialties: {
+                where: { status: "APPROVED" },
+                include: { specialty: true },
+              },
+            },
+          },
+          guest: true,
+        },
+      }),
+    );
+
+    // D0-12: recalcular elegibilidad a partir de MAX(endsAt) de todas las citas del guest
+    const aggregate = await db.appointment.aggregate({
+      where: { guestId: guest.id, endsAt: { not: null } },
+      _max: { endsAt: true },
+    });
+    const maxEndsAt =
+      aggregate._max.endsAt && aggregate._max.endsAt > endsAt
+        ? aggregate._max.endsAt
+        : endsAt;
+    const eligibleAt = calculateGuestEligibility(maxEndsAt);
+    await db.guestRetention.upsert({
+      where: { guestId: guest.id },
+      create: {
+        guestId: guest.id,
+        eligibleAt,
+        status: "PENDING",
+      },
+      update: {
+        eligibleAt,
+      },
+    });
+
+    return {
+      appointment: this.mapToDTO(created, true, service),
+      guestId: guest.id,
+      endsAt: maxEndsAt,
+    };
+  }
+
+  // Crear cita para guest (retrocompatibilidad)
   static async createGuest(
     professionalProfileId: number,
     data: CreateGuestAppointmentDTO,
     tenantId: number,
   ): Promise<AppointmentResponseDTO | null> {
-    const catalogReader = AppointmentService.getCatalogReader();
-
-    /// D5: mismo punto de serialización que el flujo regular — lock de fila de la oferta dentro
-    /// de una transacción antes de leer la oferta e insertar la cita.
-    ///
-    /// La reservabilidad se resuelve con `CatalogReader` (tenant-aware): `null` si el profesional
-    /// no está afiliado ACTIVE al tenant, la oferta es de otro profesional o no es reservable.
-    const result = await transactionRunner.run(async (tx) => {
-      const db = extractPrismaClientFromContext(tx) as Db;
-
-      /// D0-9: mismo orden que el flujo regular — lock de perfil primero, luego el de la oferta.
-      await lockProfessionalProfileForUpdate(professionalProfileId, tx);
-      await lockServiceRowForUpdate(data.serviceId, tx);
-
-      const service = await catalogReader.getBookableService(
-        data.serviceId,
-        professionalProfileId,
-        tenantId,
-        tx,
-      );
-
-      if (!service) {
-        return null;
-      }
-
-      const timeZone = await this.resolveProfileTimeZone(db, professionalProfileId);
-
-      const civil = this.parseCivilDateOrThrow(data.date);
-      const appointmentDate = civilDateToUtcMidnight(civil);
-      const { startMin, endMin, startsAt, endsAt } =
-        this.resolveReservationInstants(
-          civil,
-          data.startMin,
-          service.durationMin,
-          timeZone,
-        );
-
-      const now = new Date();
-
-      if (startsAt <= now) {
-        throw new AppError("No puedes crear citas en el pasado", 400);
-      }
-
-      await this.validateSchedule(
-        professionalProfileId,
-        civil,
-        timeZone,
-        startMin,
-        startsAt,
-        endsAt,
-        db,
-      );
-
-      await this.validateOverlap(
-        professionalProfileId,
-        appointmentDate,
-        startsAt,
-        endsAt,
-        db,
-      );
-
-      // Buscar o crear guest
-      let guest = await db.guestClient.findFirst({
-        where: { email: data.guestEmail || undefined, name: data.guestName },
-      });
-
-      if (!guest) {
-        guest = await db.guestClient.create({
-          data: {
-            name: data.guestName,
-            email: data.guestEmail,
-            phone: data.guestPhone,
-          },
-        });
-      }
-
-      /// Misión 5: la oferta procede de `CatalogReader`, no de la relación Prisma; la respuesta se
-      /// arma con el snapshot del contrato (D7). La constraint EXCLUDE es la autoridad final (409).
-      const created = await this.persistAppointment(() =>
-        db.appointment.create({
-          data: {
-            guestId: guest.id,
-            professionalProfileId,
-            serviceId: data.serviceId,
-            date: appointmentDate,
-            startMin,
-            endMin,
-            /// Snapshot de zona e instantes autoritativos (D0-1).
-            timeZone,
-            startsAt,
-            endsAt,
-            notes: data.notes,
-          },
-          include: {
-            professional: {
-              include: {
-                user: true,
-                specialties: {
-                  where: { status: "APPROVED" },
-                  include: { specialty: true },
-                },
-              },
-            },
-            guest: true,
-          },
-        }),
-      );
-
-      return { appointment: created, service };
-    });
-
-    // Oferta no reservable en el tenant seleccionado: 404 uniforme (sin revelar existencia).
-    if (!result) {
-      return null;
-    }
-
-    const { appointment, service } = result;
-
-    return this.mapToDTO(appointment, true, service);
+    const booking = await this.createGuestBooking(professionalProfileId, data, tenantId);
+    return booking ? booking.appointment : null;
   }
 
   // Actualizar estado por profesional

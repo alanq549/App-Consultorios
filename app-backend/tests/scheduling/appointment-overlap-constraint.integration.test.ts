@@ -14,6 +14,7 @@
 /// 5. La violación de exclusión se traduce a HTTP 409, no a un 500.
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import crypto from "crypto";
 import request from "supertest";
 import prisma from "@/shared/database/prisma";
 import app from "@/app";
@@ -29,6 +30,7 @@ import { PrismaScheduleReader } from "@/modules/scheduling/infrastructure/prisma
 const SUITE_TIMEOUT_MS = 30_000;
 const MS_PER_DAY = 86_400_000;
 const TENANT_HEADER = "X-Tenant-ID";
+const newIdempotencyKey = () => crypto.randomBytes(32).toString("base64url");
 
 /// Oferta de 30 min; el profesional cubre todo el día (00:00–24:00) para no depender del día de la
 /// semana. Instantes en UTC (`timeZone: "UTC"`) evitan transiciones DST.
@@ -435,6 +437,7 @@ describe("Concurrencia de reserva — constraint EXCLUDE por profesional (Misió
         request(app)
           .post("/api/appointments/create-guest")
           .set(TENANT_HEADER, String(tenantId))
+          .set("Idempotency-Key", newIdempotencyKey())
           .send({
             professionalProfileId,
             serviceId,

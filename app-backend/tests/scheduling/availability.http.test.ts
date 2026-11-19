@@ -17,6 +17,7 @@
 /// ocupación de ±1 día no interfiera entre ellas.
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import crypto from "crypto";
 import request from "supertest";
 import prisma from "@/shared/database/prisma";
 import app from "@/app";
@@ -25,6 +26,7 @@ const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 /// Encabezado de transporte del selector de tenant.
 const TENANT_HEADER = "X-Tenant-ID";
+const newIdempotencyKey = () => crypto.randomBytes(32).toString("base64url");
 const MS_PER_DAY = 86_400_000;
 
 /// Bloque de agenda del escenario: todos los días 09:00–11:00 locales (`UTC`).
@@ -57,6 +59,7 @@ describe("Disponibilidad — contrato HTTP público (Misión 4)", () => {
   let profileId: number;
   let service30: number;
   let service60: number;
+  let participantGuestId: number;
 
   /// Fechas civiles separadas para aislar la ocupación de cada prueba.
   let dateBase: string;
@@ -123,6 +126,13 @@ describe("Disponibilidad — contrato HTTP público (Misión 4)", () => {
     profileId = profile.id;
     profileIds.push(profile.id);
 
+    const participantGuest = await prisma.guestClient.create({
+      data: { name: `Availability fixture ${suffix}`, email: `availability-fixture-${suffix}@test.invalid` },
+      select: { id: true, email: true },
+    });
+    participantGuestId = participantGuest.id;
+    guestEmails.push(participantGuest.email!);
+
     const affiliation = await prisma.professionalTenantAffiliation.create({
       data: { professionalProfileId: profile.id, tenantId, status: "ACTIVE" },
       select: { id: true },
@@ -165,6 +175,7 @@ describe("Disponibilidad — contrato HTTP público (Misión 4)", () => {
       where: { professionalProfileId: { in: profileIds } },
     });
     if (guestEmails.length > 0) {
+      await prisma.guestRetention.deleteMany({ where: { guest: { email: { in: guestEmails } } } });
       await prisma.guestClient.deleteMany({
         where: { email: { in: guestEmails } },
       });
@@ -220,6 +231,7 @@ describe("Disponibilidad — contrato HTTP público (Misión 4)", () => {
 
     const appointment = await prisma.appointment.create({
       data: {
+        guestId: participantGuestId,
         professionalProfileId: profileId,
         serviceId: service30,
         date: new Date(`${datePending}T00:00:00.000Z`),
@@ -288,6 +300,7 @@ describe("Disponibilidad — contrato HTTP público (Misión 4)", () => {
     const created = await request(app)
       .post("/api/appointments/create-guest")
       .set(TENANT_HEADER, String(tenantId))
+      .set("Idempotency-Key", newIdempotencyKey())
       .send({
         professionalProfileId: profileId,
         serviceId: service30,
@@ -309,6 +322,7 @@ describe("Disponibilidad — contrato HTTP público (Misión 4)", () => {
     const conflicting = await request(app)
       .post("/api/appointments/create-guest")
       .set(TENANT_HEADER, String(tenantId))
+      .set("Idempotency-Key", newIdempotencyKey())
       .send({
         professionalProfileId: profileId,
         serviceId: service30,
@@ -345,6 +359,7 @@ describe("Disponibilidad — contrato HTTP público (Misión 4)", () => {
     const aligned = await request(app)
       .post("/api/appointments/create-guest")
       .set(TENANT_HEADER, String(tenantId))
+      .set("Idempotency-Key", newIdempotencyKey())
       .send({
         professionalProfileId: profileId,
         serviceId: service30,
@@ -358,6 +373,7 @@ describe("Disponibilidad — contrato HTTP público (Misión 4)", () => {
     const offGrid = await request(app)
       .post("/api/appointments/create-guest")
       .set(TENANT_HEADER, String(tenantId))
+      .set("Idempotency-Key", newIdempotencyKey())
       .send({
         professionalProfileId: profileId,
         serviceId: service30,
@@ -382,6 +398,7 @@ describe("Disponibilidad — contrato HTTP público (Misión 4)", () => {
     const response = await request(app)
       .post("/api/appointments/create-guest")
       .set(TENANT_HEADER, String(tenantId))
+      .set("Idempotency-Key", newIdempotencyKey())
       .send({
         professionalProfileId: profileId,
         serviceId: service30,

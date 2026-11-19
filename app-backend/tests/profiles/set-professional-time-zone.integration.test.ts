@@ -31,6 +31,7 @@ describe("SetProfessionalTimeZone — integridad temporal de citas activas (Post
   const affiliationIds: number[] = [];
   const serviceIds: number[] = [];
   const specialtyIds: number[] = [];
+  let participantGuestId: number;
 
   let tenantId: number;
   let specialtyId: number;
@@ -60,6 +61,10 @@ describe("SetProfessionalTimeZone — integridad temporal de citas activas (Post
     });
     tenantId = tenant.id;
     tenantIds.push(tenant.id);
+    participantGuestId = (await prisma.guestClient.create({
+      data: { name: `TZ fixture ${Date.now()}`, email: `tz-fixture-${Date.now()}@test.invalid` },
+      select: { id: true },
+    })).id;
   }, SUITE_TIMEOUT_MS);
 
   afterAll(async () => {
@@ -67,6 +72,7 @@ describe("SetProfessionalTimeZone — integridad temporal de citas activas (Post
       await prisma.appointment
         .deleteMany({ where: { serviceId: { in: serviceIds } } })
         .catch(() => {});
+      if (participantGuestId) await prisma.guestClient.deleteMany({ where: { id: participantGuestId } }).catch(() => {});
       await prisma.service
         .deleteMany({ where: { id: { in: serviceIds } } })
         .catch(() => {});
@@ -154,7 +160,7 @@ describe("SetProfessionalTimeZone — integridad temporal de citas activas (Post
     },
   ): Promise<{ id: number }> {
     return prisma.appointment.create({
-      data: { professionalProfileId: profileId, serviceId, status: "PENDING", ...data },
+      data: { guestId: participantGuestId, professionalProfileId: profileId, serviceId, status: "PENDING", ...data },
       select: { id: true },
     });
   }
