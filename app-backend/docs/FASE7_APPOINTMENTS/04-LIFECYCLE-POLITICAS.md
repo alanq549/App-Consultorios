@@ -1,5 +1,15 @@
 # Misión 3 — Lifecycle y políticas
 
+## Estado de implementación
+
+**`CLOSED / CODE REVIEW APPROVED` (2026-11-19).** Veredicto final del code reviewer recibido. Lifecycle de cita, cancelación del cliente, worker y política de pago están implementados. Se añadió persistencia/migración append-only para auditoría, endpoints de cambio/lectura y allowlist explícita para `APPOINTMENT_PAYMENT_AUDIT_READ`. La prueba de concurrencia PostgreSQL usa dos `PrismaTransactionRunner` independientes y una barrera tras la lectura inicial para que ambos comandos observen `PENDING` antes del compare-and-set; luego verifica estado y auditoría tras ambos commits. La suite se ejecutó contra la base Neon desechable `appointments_test`, con host fijado y distinto al de aplicación: migraciones aplicadas; cinco integraciones de pago/auditoría, incluidas atomicidad/rollback, replay, carrera, capability/paginación, `TRUNCATE` y autorización/registro vía HTTP, pasaron. También pasaron las tres pruebas PostgreSQL de lifecycle/worker, dos pruebas HTTP de contrato, nueve unitarias y el build. Los fixtures que contienen auditoría append-only se conservan en la base desechable. Misión 4 queda habilitada.
+
+## Contrato HTTP añadido
+
+- `PATCH /api/appointments/:id/payment`: profesional titular; body `{ status, reasonCode, commandId }`, con `commandId` UUID estable para reintentos. Respuesta `{ payment, replayed }`.
+- `GET /api/appointments/:id/payment-audit?limit=25&cursor=<id>`: profesional titular o usuario enumerado en `APPOINTMENT_PAYMENT_AUDIT_READ_USER_IDS` (IDs separados por coma); registra la lectura como evento `READ`. Devuelve `{ events, nextCursor }`, con máximo 100 transiciones por página. Los eventos `READ` quedan auditados pero nunca aparecen en el historial devuelto. El acceso no se concede por rol genérico.
+- La tabla `AppointmentPaymentTransition` conserva eventos junto a la cita; la migración instala triggers que rechazan UPDATE, DELETE y TRUNCATE.
+
 ## Objetivo
 
 Convertir estados y permisos en reglas del dominio que no dependan del orden de rutas o del worker.

@@ -121,12 +121,14 @@ export class NotificationService {
     clientUserId: number,
     professionalUserId: number,
     appointmentId: number,
-    cancelledBy: "SYSTEM" | "PROFESSIONAL",
+    cancelledBy: "SYSTEM" | "PROFESSIONAL" | "CLIENT",
   ) {
     const reason =
       cancelledBy === "SYSTEM"
         ? "La cita fue cancelada automáticamente por no confirmarse a tiempo"
-        : "La cita fue cancelada por el profesional";
+        : cancelledBy === "CLIENT"
+          ? "La cita fue cancelada por el cliente"
+          : "La cita fue cancelada por el profesional";
 
     await this.createNotification(
       clientUserId,
@@ -140,7 +142,11 @@ export class NotificationService {
       professionalUserId,
       NotificationType.APPOINTMENT_CANCELLED,
       "Cita cancelada",
-      "La cita fue cancelada correctamente",
+      cancelledBy === "CLIENT"
+        ? "La cita fue cancelada por el cliente"
+        : cancelledBy === "SYSTEM"
+          ? "La cita fue cancelada automáticamente"
+          : "La cita fue cancelada por ti",
       appointmentId,
     );
   }

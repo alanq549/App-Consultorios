@@ -9,6 +9,7 @@
 import prisma from "@/shared/database/prisma";
 import { tryAppointmentInstants } from "@/shared/time/appointment-datetime";
 import { NotificationService } from "../notifications/notifications.service";
+import { assertAppointmentLifecycleTransition } from "./domain/appointment-lifecycle-policy";
 
 /// Procesa el ciclo de vida de las citas pendientes y confirmadas:
 /// - `PENDING` cuya hora de inicio ya pasó y nunca se confirmó → `CANCELLED`.
@@ -62,6 +63,14 @@ export async function processAppointmentLifecycle(
 
     // 🔴 cancelar si nunca se confirmó
     if (appointment.status === "PENDING" && start <= nowMs) {
+      assertAppointmentLifecycleTransition({
+        from: "PENDING",
+        to: "CANCELLED",
+        actor: "SYSTEM",
+        now,
+        startsAt: instants.startsAt,
+        endsAt: instants.endsAt,
+      });
       const { count } = await prisma.appointment.updateMany({
         where: { id: appointment.id, status: "PENDING" },
         data: { status: "CANCELLED" },
@@ -83,6 +92,14 @@ export async function processAppointmentLifecycle(
 
     // 🟢 completar si terminó
     if (appointment.status === "CONFIRMED" && end <= nowMs) {
+      assertAppointmentLifecycleTransition({
+        from: "CONFIRMED",
+        to: "COMPLETED",
+        actor: "SYSTEM",
+        now,
+        startsAt: instants.startsAt,
+        endsAt: instants.endsAt,
+      });
       const { count } = await prisma.appointment.updateMany({
         where: { id: appointment.id, status: "CONFIRMED" },
         data: { status: "COMPLETED" },

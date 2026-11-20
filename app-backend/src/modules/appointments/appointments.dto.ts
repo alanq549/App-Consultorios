@@ -20,6 +20,32 @@ export const CreateAppointmentSchema = z.object({
 
 export type CreateAppointmentDTO = z.infer<typeof CreateAppointmentSchema>;
 
+export const UpdateAppointmentPaymentSchema = z.object({
+  status: z.enum(["CONFIRMED", "FAILED"]),
+  reasonCode: z.enum(["MANUAL_PAYMENT_RECEIVED", "PAYMENT_ATTEMPT_FAILED", "LATE_PAYMENT_RECEIVED"]),
+  commandId: z.string().uuid(),
+});
+
+export type AppointmentPaymentAuditDTO = {
+  id: number;
+  action: "TRANSITION" | "READ";
+  fromStatus: string | null;
+  toStatus: string | null;
+  actorRef: string;
+  reasonCode: string | null;
+  occurredAt: string;
+};
+
+export const ReadAppointmentPaymentAuditQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+  cursor: z.coerce.number().int().positive().optional(),
+});
+
+export type AppointmentPaymentAuditPageDTO = {
+  events: AppointmentPaymentAuditDTO[];
+  nextCursor: number | null;
+};
+
 // -----------------------------
 // DTO de respuesta para frontend
 // -----------------------------

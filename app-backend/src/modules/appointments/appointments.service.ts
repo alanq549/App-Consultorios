@@ -4,15 +4,26 @@ import {
   PrismaTransactionRunner,
   extractPrismaClientFromContext,
   TransactionContext,
+  TransactionRunner,
 } from "@/shared/database/prisma-transaction-context";
 import { lockServiceRowForUpdate } from "@/shared/database/service-row-lock";
 import { lockProfessionalProfileForUpdate } from "@/shared/database/professional-profile-row-lock";
 import { AppError } from "@/shared/errors/AppError";
 import { AppointmentParticipant } from "./domain/appointment-participant";
 import { createAppointmentSnapshot } from "./domain/appointment-snapshot";
+import {
+  AppointmentTransitionRejectedError,
+  assertPaymentTransition,
+  assertAppointmentLifecycleTransition,
+  APPOINTMENT_PAYMENT_AUDIT_READ,
+  canReadAppointmentPaymentAudit,
+  PaymentTransitionRejectedError,
+} from "./domain/appointment-lifecycle-policy";
 import { calculateGuestEligibility } from "./domain/guest-retention";
 import {
   AppointmentResponseDTO,
+  AppointmentPaymentAuditDTO,
+  AppointmentPaymentAuditPageDTO,
   CreateAppointmentDTO,
   CreateGuestAppointmentDTO,
 } from "./appointments.dto";
@@ -46,6 +57,11 @@ const transactionRunner = new PrismaTransactionRunner();
 
 /// Cliente Prisma global o transaccional, según el contexto de ejecución.
 type Db = ReturnType<typeof extractPrismaClientFromContext>;
+
+export interface PaymentTransitionExecutionHooks {
+  /** Optional synchronization seam for deterministic concurrency integration tests. */
+  afterReadBeforeCompareAndSet?: () => Promise<void>;
+}
 
 /// Dependencias inyectadas desde el Composition Root (src/app.wiring.ts).
 /// Appointments no importa el repositorio Prisma del catálogo: consume el contrato `CatalogReader`.
@@ -417,90 +433,53 @@ export class AppointmentService {
     appointmentId: number,
     status: "CONFIRMED" | "CANCELLED",
   ): Promise<AppointmentResponseDTO> {
-    const professionalProfile = await prisma.professionalProfile.findUnique({
-      where: { userId: professionalUserId },
-    });
+    let updated: any;
+    try {
+      ({ updated } = await transactionRunner.run(async (tx) => {
+        const db = extractPrismaClientFromContext(tx) as Db;
+        const professionalProfile = await db.professionalProfile.findUnique({
+          where: { userId: professionalUserId },
+          select: { id: true },
+        });
+        if (!professionalProfile) throw new AppError("Profesional no encontrado", 404);
 
-    if (!professionalProfile) throw new Error("Profesional no encontrado");
+        const appointment = await db.appointment.findUnique({
+          where: { id: appointmentId },
+          include: { service: true, professional: { include: { user: true, specialties: { where: { status: "APPROVED" }, include: { specialty: true } } } }, clientProfile: { include: { user: true } }, guest: true },
+        });
+        if (!appointment) throw new AppError("Cita no encontrada", 404);
+        if (appointment.professionalProfileId !== professionalProfile.id) {
+          throw new AppError("No autorizado", 403);
+        }
 
-    const appointment = await prisma.appointment.findUnique({
-      where: { id: appointmentId },
-      include: {
-        service: true,
-        professional: {
-          include: {
-            user: true,
-            specialties: {
-              where: { status: "APPROVED" },
-              include: { specialty: true },
-            },
-          },
-        },
-        clientProfile: { include: { user: true } },
-        guest: true,
-      },
-    });
+        const now = new Date();
+        const instants = tryAppointmentInstants(appointment);
+        this.assertLifecyclePolicy({
+          from: appointment.status,
+          to: status,
+          actor: "PROFESSIONAL_OWNER",
+          now,
+          startsAt: instants?.startsAt ?? null,
+          endsAt: instants?.endsAt ?? null,
+        });
 
-    if (!appointment) throw new Error("Cita no encontrada");
+        const previousStatus = appointment.status as "PENDING" | "CONFIRMED";
+        const result = await db.appointment.updateMany({
+          where: { id: appointmentId, status: previousStatus },
+          data: { status },
+        });
+        if (result.count !== 1) throw new AppError("La cita fue modificada por otro proceso", 409);
 
-    if (appointment.professionalProfileId !== professionalProfile.id) {
-      throw new Error("No autorizado");
+        const updated = await db.appointment.findUnique({
+          where: { id: appointmentId },
+          include: { service: true, professional: { include: { user: true, specialties: { where: { status: "APPROVED" }, include: { specialty: true } } } }, clientProfile: { include: { user: true } }, guest: true },
+        });
+        if (!updated) throw new AppError("Cita no encontrada", 404);
+        return { previousStatus, updated };
+      }));
+    } catch (error) {
+      this.rethrowLifecyclePolicyError(error);
     }
-
-    const validTransitions: Record<string, string[]> = {
-      PENDING: ["CONFIRMED", "CANCELLED"],
-      CONFIRMED: ["CANCELLED"],
-    };
-
-    if (!validTransitions[appointment.status]?.includes(status)) {
-      throw new Error(`No se puede pasar de ${appointment.status} a ${status}`);
-    }
-
-    if (status === "CONFIRMED") {
-      // Fase 6: el instante autoritativo es `startsAt` (con fallback al mapping legacy de D0-1).
-      const instants = tryAppointmentInstants(appointment);
-
-      /// P2: una cita sin instantes autoritativos y no canónica no puede datarse. Se rechaza con
-      /// error controlado en lugar de reinterpretarla como si estuviera reconciliada.
-      if (!instants) {
-        throw new AppError(
-          "No se puede confirmar la cita: no tiene instantes autoritativos y requiere revisión manual.",
-          409,
-        );
-      }
-
-      if (instants.startsAt < new Date())
-        throw new Error("No se puede confirmar una cita pasada");
-    }
-
-    const result = await prisma.appointment.updateMany({
-      where: { id: appointmentId, status: appointment.status },
-      data: { status },
-    });
-
-    if (result.count === 0) {
-      throw new Error("La cita fue modificada por otro proceso");
-    }
-
-    const updated = await prisma.appointment.findUnique({
-      where: { id: appointmentId },
-      include: {
-        service: true,
-        professional: {
-          include: {
-            user: true,
-            specialties: {
-              where: { status: "APPROVED" },
-              include: { specialty: true },
-            },
-          },
-        },
-        clientProfile: { include: { user: true } },
-        guest: true,
-      },
-    });
-
-    if (!updated) throw new Error("Error inesperado");
 
     /// Best-effort observable: las notificaciones de cambio de estado ocurren DESPUÉS de persistir
     /// el `update` y su fallo NUNCA debe propagarse. El cambio de estado ya quedó confirmado; si
@@ -534,6 +513,143 @@ export class AppointmentService {
     }
 
     return this.mapToDTO(updated, !!updated.guest);
+  }
+
+  static async cancelByClient(
+    clientUserId: number,
+    appointmentId: number,
+  ): Promise<AppointmentResponseDTO> {
+    let updated: any;
+    try {
+      updated = await transactionRunner.run(async (tx) => {
+        const db = extractPrismaClientFromContext(tx) as Db;
+        const clientProfile = await db.clientProfile.findUnique({
+          where: { userId: clientUserId },
+          select: { id: true },
+        });
+        if (!clientProfile) throw new AppError("Perfil de cliente no encontrado", 404);
+        const appointment = await db.appointment.findUnique({ where: { id: appointmentId } });
+        if (!appointment) throw new AppError("Cita no encontrada", 404);
+        if (appointment.clientProfileId !== clientProfile.id) {
+          throw new AppError("No autorizado", 403);
+        }
+
+        const instants = tryAppointmentInstants(appointment);
+        this.assertLifecyclePolicy({
+          from: appointment.status,
+          to: "CANCELLED",
+          actor: "CLIENT_PARTICIPANT",
+          now: new Date(),
+          startsAt: instants?.startsAt ?? null,
+          endsAt: instants?.endsAt ?? null,
+        });
+        const result = await db.appointment.updateMany({
+          where: { id: appointmentId, clientProfileId: clientProfile.id, status: appointment.status },
+          data: { status: "CANCELLED" },
+        });
+        if (result.count !== 1) throw new AppError("La cita fue modificada por otro proceso", 409);
+
+        return db.appointment.findUnique({
+          where: { id: appointmentId },
+          include: { service: true, professional: { include: { user: true, specialties: { where: { status: "APPROVED" }, include: { specialty: true } } } }, clientProfile: { include: { user: true } }, guest: true },
+        });
+      });
+    } catch (error) {
+      this.rethrowLifecyclePolicyError(error);
+    }
+    if (!updated) throw new AppError("Cita no encontrada", 404);
+    if (updated.clientProfile) {
+      try {
+        await NotificationService.notifyAppointmentCancelled(
+          updated.clientProfile.userId,
+          updated.professional.userId,
+          updated.id,
+          "CLIENT",
+        );
+      } catch (error) {
+        console.error(`[Appointments] Falló la notificación de cancelación de la cita ${updated.id}:`, error);
+      }
+    }
+    return this.mapToDTO(updated, !!updated.guest);
+  }
+
+  private static assertLifecyclePolicy(input: Parameters<typeof assertAppointmentLifecycleTransition>[0]): void {
+    try {
+      assertAppointmentLifecycleTransition(input);
+    } catch (error) {
+      this.rethrowLifecyclePolicyError(error);
+    }
+  }
+
+  private static rethrowLifecyclePolicyError(error: unknown): never {
+    if (error instanceof AppointmentTransitionRejectedError) {
+      const statusCode = error.code === "ACTOR" ? 403 : 409;
+      throw new AppError(error.message, statusCode, error.code);
+    }
+    throw error;
+  }
+
+  static async updatePaymentByProfessional(
+    userId: number,
+    appointmentId: number,
+    input: { status: "CONFIRMED" | "FAILED"; reasonCode: string; commandId: string },
+    runner: TransactionRunner = transactionRunner,
+    hooks: PaymentTransitionExecutionHooks = {},
+  ) {
+    try {
+      return await runner.run(async (context) => {
+        const db = extractPrismaClientFromContext(context) as Db;
+        const appointment = await db.appointment.findUnique({ where: { id: appointmentId }, select: { payment: true, professional: { select: { userId: true } } } });
+        if (!appointment) throw new AppError("Cita no encontrada", 404);
+        if (appointment.professional.userId !== userId) throw new AppError("No autorizado", 403);
+        const priorCommand = await db.appointmentPaymentTransition.findUnique({ where: { appointmentId_commandId: { appointmentId, commandId: input.commandId } } });
+        if (priorCommand) {
+          if (priorCommand.actorRef !== `user:${userId}` || priorCommand.toStatus !== input.status || priorCommand.reasonCode !== input.reasonCode) {
+            throw new AppError("commandId ya fue usado para otro comando", 409);
+          }
+          return { payment: priorCommand.toStatus, replayed: true };
+        }
+
+        assertPaymentTransition({ from: appointment.payment, to: input.status, actor: "PROFESSIONAL_OWNER", reasonCode: input.reasonCode });
+        await hooks.afterReadBeforeCompareAndSet?.();
+        const changed = await db.appointment.updateMany({ where: { id: appointmentId, payment: appointment.payment }, data: { payment: input.status } });
+        if (changed.count !== 1) {
+          const concurrentCommand = await db.appointmentPaymentTransition.findUnique({ where: { appointmentId_commandId: { appointmentId, commandId: input.commandId } } });
+          if (concurrentCommand && concurrentCommand.actorRef === `user:${userId}` && concurrentCommand.toStatus === input.status && concurrentCommand.reasonCode === input.reasonCode) {
+            return { payment: concurrentCommand.toStatus, replayed: true };
+          }
+          throw new AppError("El estado de pago cambió en otro comando", 409);
+        }
+        await db.appointmentPaymentTransition.create({ data: { appointmentId, action: "TRANSITION", fromStatus: appointment.payment, toStatus: input.status, actorType: "USER", actorRef: `user:${userId}`, reasonCode: input.reasonCode, commandId: input.commandId } });
+        return { payment: input.status, replayed: false };
+      });
+    } catch (error) {
+      if (error instanceof PaymentTransitionRejectedError) throw new AppError(error.message, 409);
+      throw error;
+    }
+  }
+
+  static async readPaymentAudit(userId: number, appointmentId: number, pagination: { limit: number; cursor?: number }, runner: TransactionRunner = transactionRunner): Promise<AppointmentPaymentAuditPageDTO> {
+    return runner.run(async (context) => {
+      const db = extractPrismaClientFromContext(context) as Db;
+      const appointment = await db.appointment.findUnique({ where: { id: appointmentId }, select: { professional: { select: { userId: true } } } });
+      if (!appointment) throw new AppError("Cita no encontrada", 404);
+      const allowedIds = (process.env[`${APPOINTMENT_PAYMENT_AUDIT_READ}_USER_IDS`] ?? "").split(",").map((id) => Number(id.trim())).filter((id) => Number.isSafeInteger(id) && id > 0);
+      if (!canReadAppointmentPaymentAudit({ actorUserId: userId, professionalOwnerUserId: appointment.professional.userId, capabilityUserIds: allowedIds })) throw new AppError("No autorizado", 403);
+      const records = await db.appointmentPaymentTransition.findMany({
+        where: { appointmentId, action: "TRANSITION", ...(pagination.cursor ? { id: { gt: pagination.cursor } } : {}) },
+        orderBy: { id: "asc" },
+        take: pagination.limit + 1,
+        select: { id: true, action: true, fromStatus: true, toStatus: true, actorRef: true, reasonCode: true, occurredAt: true },
+      });
+      await db.appointmentPaymentTransition.create({ data: { appointmentId, action: "READ", actorType: "USER", actorRef: `user:${userId}` } });
+      const hasMore = records.length > pagination.limit;
+      const page = hasMore ? records.slice(0, pagination.limit) : records;
+      return {
+        events: page.map((record) => ({ ...record, action: "TRANSITION" as const, occurredAt: record.occurredAt.toISOString() })),
+        nextCursor: hasMore ? page[page.length - 1].id : null,
+      };
+    });
   }
 
   // Obtener próximas citas de un usuario (cliente o profesional)

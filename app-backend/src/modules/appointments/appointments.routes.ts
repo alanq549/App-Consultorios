@@ -20,6 +20,9 @@ router.post(
 // Lecturas propias: sólo devuelven las citas del propio usuario (sin fuga cruzada entre tenants).
 router.get("/history", authMiddleware, AppointmentsController.history);
 router.get("/upcoming", authMiddleware, AppointmentsController.upcoming);
+router.post("/:id/cancel", authMiddleware, AppointmentsController.cancelByClient);
+router.patch("/:id/payment", authMiddleware, AppointmentsController.updatePayment);
+router.get("/:id/payment-audit", authMiddleware, AppointmentsController.paymentAudit);
 router.patch(
   "/:id/status",
   authMiddleware,

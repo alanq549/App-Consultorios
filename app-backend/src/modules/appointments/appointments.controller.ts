@@ -5,6 +5,8 @@ import {
   CreateAppointmentSchema,
   CreateGuestAppointmentSchema,
   UpdateAppointmentStatusSchema,
+  UpdateAppointmentPaymentSchema,
+  ReadAppointmentPaymentAuditQuerySchema,
 } from "./appointments.dto";
 import {
   parseCivilDate,
@@ -224,6 +226,41 @@ export class AppointmentsController {
     } catch (err) {
       next(err);
     }
+  }
+
+  // POST /:id/cancel — solo el participante cliente, nunca un guest, puede cancelar su cita.
+  static async cancelByClient(req: Request, res: Response, next: NextFunction) {
+    try {
+      if (!req.user) throw new Error("No autenticado");
+      const appointmentId = Number(req.params.id);
+      if (!Number.isSafeInteger(appointmentId) || appointmentId <= 0) {
+        throw new Error("ID de cita inválido");
+      }
+      const updated = await AppointmentService.cancelByClient(req.user.id, appointmentId);
+      return res.json(updated);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async updatePayment(req: Request, res: Response, next: NextFunction) {
+    try {
+      if (!req.user) throw new Error("No autenticado");
+      const appointmentId = Number(req.params.id);
+      if (!Number.isSafeInteger(appointmentId) || appointmentId <= 0) throw new Error("ID de cita inválido");
+      const input = UpdateAppointmentPaymentSchema.parse(req.body);
+      return res.json(await AppointmentService.updatePaymentByProfessional(req.user.id, appointmentId, input));
+    } catch (error) { next(error); }
+  }
+
+  static async paymentAudit(req: Request, res: Response, next: NextFunction) {
+    try {
+      if (!req.user) throw new Error("No autenticado");
+      const appointmentId = Number(req.params.id);
+      if (!Number.isSafeInteger(appointmentId) || appointmentId <= 0) throw new Error("ID de cita inválido");
+      const pagination = ReadAppointmentPaymentAuditQuerySchema.parse(req.query);
+      return res.json(await AppointmentService.readPaymentAudit(req.user.id, appointmentId, pagination));
+    } catch (error) { next(error); }
   }
 
   // Historial de todas las citas del usuario

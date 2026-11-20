@@ -492,6 +492,7 @@ model Appointment {
   review        Review?
   notifications Notification[]
   idempotencyRecords GuestIdempotencyRecord[]
+  paymentTransitions AppointmentPaymentTransition[]
 
   /// D0-5 (Fase 6, Misión 5): la unicidad legacy `@@unique([professionalProfileId, date, startMin])`
   /// fue retirada. La garantía de no solapamiento vive en la constraint PostgreSQL
@@ -503,6 +504,25 @@ model Appointment {
   @@index([professionalProfileId, date])
   @@index([clientProfileId, status])
   @@index([serviceId])
+}
+
+/// Registro append-only de cambios de pago y lecturas autorizadas de su historial.
+model AppointmentPaymentTransition {
+  id            Int            @id @default(autoincrement())
+  appointmentId Int
+  action        String         @default("TRANSITION")
+  fromStatus    PaymentStatus?
+  toStatus      PaymentStatus?
+  actorType     String         @default("USER")
+  actorRef      String
+  reasonCode    String?
+  commandId     String?
+  occurredAt    DateTime       @default(now()) @db.Timestamptz(3)
+  appointment   Appointment    @relation(fields: [appointmentId], references: [id], onDelete: Restrict)
+
+  @@unique([appointmentId, commandId])
+  @@index([appointmentId, occurredAt])
+  @@index([actorRef, occurredAt])
 }
 
 model Review {

@@ -1,5 +1,9 @@
 # Misión 4 — Creación y reserva
 
+## Estado
+
+**`IN PROGRESS` (2026-11-19).** Misión 3 recibió veredicto final aprobado por code review y sus pruebas DB/HTTP se ejecutaron contra servicios reales. Misión 4 queda habilitada; no cerrarla ni iniciar Misión 5 sin completar su aceptación y recibir veredicto de code review.
+
 ## Objetivo
 
 Migrar reservas autenticadas y guest a casos de uso, preservando las garantías transaccionales aprobadas en Fase 5/6.
