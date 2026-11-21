@@ -3,48 +3,36 @@ import cron from "node-cron";
 import { appointmentsContainer } from "@/app.wiring";
 import { purgeAppointmentOutboxBatch } from "./infrastructure/prisma/prisma-appointment-outbox-dispatcher";
 
-/* import { Queue, Worker } from "bullmq";
-import IORedis from "ioredis";
+let outboxSchemaUnavailable = false;
 
-// Creamos la conexión con la URL de Upstash
-const connection = new IORedis(process.env.REDIS_URL!, {
-  maxRetriesPerRequest: null, // 🔹 obligatorio para BullMQ
-  enableReadyCheck: true,     // 🔹 recomendable con Upstash
-}) as any;
+function isMissingOutboxTable(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const value = error as { code?: unknown; meta?: { code?: unknown; message?: unknown; modelName?: unknown } };
+  return (
+    (value.code === "P2010" && value.meta?.code === "42P01" && String(value.meta.message).includes('"AppointmentOutboxEvent"')) ||
+    (value.code === "P2021" && value.meta?.modelName === "AppointmentOutboxEvent")
+  );
+}
 
-// Cola de appointments
-export const appointmentQueue = new Queue("appointments", { connection });
-
-// Worker que procesa los jobs
-new Worker(
-  "appointments",
-  async (job) => {
-    if (job.name.startsWith("cancel")) {
-      await prisma.appointment.update({
-        where: { id: job.data.id },
-        data: { status: "CANCELLED" },
-      });
-      console.log(`[Worker] Cita cancelada: ${job.data.id}`);
+function reportOutboxSchemaError(error: unknown, job: string): void {
+  if (isMissingOutboxTable(error)) {
+    if (!outboxSchemaUnavailable) {
+      console.error(`[Worker] ${job} pausado: falta AppointmentOutboxEvent. Aplica las migraciones de Prisma con "npx prisma migrate deploy" antes de procesar citas.`);
     }
-    if (job.name.startsWith("complete")) {
-      await prisma.appointment.update({
-        where: { id: job.data.id },
-        data: { status: "COMPLETED" },
-      });
-      console.log(`[Worker] Cita completada: ${job.data.id}`);
-    }
-  },
-  { connection }
-);
+    outboxSchemaUnavailable = true;
+    return;
+  }
+  console.error(`❌ Error en ${job}:`, error);
+}
 
-console.log("🟢 Worker de citas iniciado, escuchando jobs...");
- */
+
 
 
 // Cron job para revisar citas cada minuto.
 // Es un orquestador de alcance global: procesa las citas de todos los tenants sin asumir un
-// tenant por defecto. La lógica vive en `processAppointmentLifecycle` para poder probarse.
+// tenant por defecto. Las transiciones y escrituras viven en adaptadores/casos de uso.
 cron.schedule("* * * * * *", async () => {
+  if (outboxSchemaUnavailable) return;
   try {
     const outboxEvents = await appointmentsContainer.processAppointmentOutboxBatch(50);
     if (outboxEvents > 0) {
@@ -52,16 +40,17 @@ cron.schedule("* * * * * *", async () => {
     }
 
   } catch (error) {
-    console.error("❌ Error al procesar el outbox de citas", error)
+    reportOutboxSchemaError(error, "outbox de citas");
   }
 })
 
 cron.schedule("* * * * *", async () => {
+  if (outboxSchemaUnavailable) return;
   try {
     const changes = await appointmentsContainer.completeAppointmentUseCase.execute();
     if (changes > 0) console.log(`✅ ${changes} citas procesadas`);
   } catch (error) {
-    console.error("❌ Error al procesar el ciclo de vida de las citas", error);
+    reportOutboxSchemaError(error, "ciclo de vida de citas");
   }
 });
 
@@ -76,9 +65,15 @@ export async function runGuestRetentionJob(batchSize = 50, leaseDurationMinutes 
 // Cron job para retención y anonimización de datos de invitados (D0-12)
 // Se ejecuta periódicamente cada 5 minutos procesando lotes de invitados elegibles y renovando leases
 cron.schedule("*/5 * * * *", async () => {
+  if (!outboxSchemaUnavailable) {
+    try {
+      const purgedOutbox = await purgeAppointmentOutboxBatch();
+      if (purgedOutbox > 0) console.log(`[Worker] Eventos outbox retenidos purgados: ${purgedOutbox}`);
+    } catch (error) {
+      reportOutboxSchemaError(error, "purga de outbox");
+    }
+  }
   try {
-    const purgedOutbox = await purgeAppointmentOutboxBatch();
-    if (purgedOutbox > 0) console.log(`[Worker] Eventos outbox retenidos purgados: ${purgedOutbox}`);
     const result = await runGuestRetentionJob(50, 5);
     if (result.processedCount > 0) {
       console.log(

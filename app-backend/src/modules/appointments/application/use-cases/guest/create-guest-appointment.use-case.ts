@@ -32,7 +32,7 @@ export interface GuestBookingDelegate {
   book(
     tenantId: number,
     data: CreateGuestAppointmentDTO,
-    tx?: TransactionContext,
+    tx: TransactionContext,
   ): Promise<{ appointment: AppointmentResponseDTO; guestId: number; endsAt: Date } | null>;
 }
 

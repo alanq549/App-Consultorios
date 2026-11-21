@@ -5,9 +5,9 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.seedProfessionals = seedProfessionals;
 // src/seed/professional.seed.ts
-const prisma_1 = __importDefault(require("../core/prisma"));
+const prisma_1 = __importDefault(require("../shared/database/prisma"));
 const bcrypt_1 = __importDefault(require("bcrypt"));
-const media_1 = require("../core/config/media");
+const media_1 = require("../src/core/config/media");
 async function seedProfessionals() {
     const cardiologia = await prisma_1.default.specialty.findUnique({
         where: { name: "Cardiología" },
@@ -26,6 +26,7 @@ async function seedProfessionals() {
             name: "Juan",
             lastName: "Perez",
             phone: "555123456",
+            timeZone: "America/Mexico_City",
             specialtyId: cardiologia.id,
             description: "Especialista en cardiología con 10 años de experiencia",
             services: [
@@ -49,6 +50,7 @@ async function seedProfessionals() {
             name: "Ana",
             lastName: "Gomez",
             phone: "555987654",
+            timeZone: "America/Mexico_City",
             specialtyId: pediatria.id,
             description: "Pediatra dedicada al cuidado infantil",
             services: [
@@ -92,6 +94,7 @@ async function seedProfessionals() {
                                 phone: prof.phone,
                                 avatar: media_1.DEFAULT_AVATAR,
                                 description: prof.description,
+                                timeZone: prof.timeZone,
                                 verificationStatus: "APPROVED",
                                 specialties: {
                                     create: {
@@ -125,8 +128,13 @@ async function seedProfessionals() {
             // ======================================================
             const profile = existingUser.professionalProfile;
             if (!profile) {
-                console.log(`[SEED] Usuario sin perfil profesional: ${prof.email}`);
-                continue;
+                throw new Error(`[SEED] Usuario sin perfil profesional: ${prof.email}`);
+            }
+            if (!profile.timeZone) {
+                await prisma_1.default.professionalProfile.update({
+                    where: { id: profile.id },
+                    data: { timeZone: prof.timeZone },
+                });
             }
             // 1️⃣ Asegurar que tenga la especialidad
             const existingRelation = profile.specialties.find((s) => s.specialtyId === prof.specialtyId);

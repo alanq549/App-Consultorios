@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ResetPasswordDTO = exports.ForgotPasswordDTO = exports.VerifyCodeDTO = exports.LoginDTO = exports.RegisterDTO = void 0;
+exports.RegisterResponseDTO = exports.RegisterDTO = void 0;
 // src/modules/auth/auth.dto.ts
 const zod_1 = require("zod");
 exports.RegisterDTO = zod_1.z.discriminatedUnion("role", [
@@ -30,18 +30,11 @@ exports.RegisterDTO = zod_1.z.discriminatedUnion("role", [
         }),
     }),
 ]);
-exports.LoginDTO = zod_1.z.object({
+exports.RegisterResponseDTO = zod_1.z.object({
+    id: zod_1.z.number(),
     email: zod_1.z.string().email(),
-    password: zod_1.z.string(),
-});
-exports.VerifyCodeDTO = zod_1.z.object({
-    email: zod_1.z.string().email(),
-    code: zod_1.z.string().length(6),
-});
-exports.ForgotPasswordDTO = zod_1.z.object({
-    email: zod_1.z.string().email(),
-});
-exports.ResetPasswordDTO = zod_1.z.object({
-    token: zod_1.z.string(),
-    newPassword: zod_1.z.string().min(8),
+    role: zod_1.z.enum(["ADMIN", "PROFESSIONAL", "CLIENT"]),
+    isVerified: zod_1.z.boolean(),
+    createdAt: zod_1.z.date(),
+    updatedAt: zod_1.z.date(),
 });

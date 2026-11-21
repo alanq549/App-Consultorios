@@ -76,14 +76,13 @@ describe("PrismaAffiliationAuditPurgeRepository — Integration (PostgreSQL)", (
     });
   }
 
-  /// Libera un hold con el reloj de PostgreSQL, igual que el adaptador de producción
-  /// (`statement_timestamp()`). Es imprescindible no usar `new Date()`: `createdAt` lo asigna la
-  /// base (`DEFAULT CURRENT_TIMESTAMP`) y el reloj del cliente va por detrás, de modo que mezclar
-  /// ambos relojes viola el `CHECK releasedAt >= createdAt`.
+  /// Libera el hold usando el reloj de PostgreSQL, y nunca antes de `createdAt`. El reloj de
+  /// sentencia puede retroceder respecto de DEFAULT CURRENT_TIMESTAMP entre conexiones/estados de
+  /// reloj; GREATEST mantiene determinista el CHECK `releasedAt >= createdAt`.
   async function releaseHold(holdId: number): Promise<void> {
     await prisma.$executeRaw`
       UPDATE "ProfessionalAffiliationAuditHold"
-      SET "releasedAt" = statement_timestamp(),
+      SET "releasedAt" = GREATEST(clock_timestamp(), "createdAt"),
           "releasedByUserId" = ${actorUser.id},
           "updatedAt" = statement_timestamp()
       WHERE "id" = ${holdId}

@@ -13,11 +13,10 @@
 ///    cambio reintroduce una zona inconsistente con citas ya creadas.
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { AppointmentService } from "@/modules/appointments/appointments.service";
+import { PrismaAppointmentBookingAdapter } from "@/modules/appointments/infrastructure/prisma/prisma-appointment-booking-adapter";
 import { PrismaCatalogReader } from "@/modules/catalog/infrastructure/prisma/prisma-catalog-reader";
-import { GetAvailabilityUseCase, ValidateBookableSlotUseCase } from "@/modules/scheduling";
+import { ValidateBookableSlotUseCase } from "@/modules/scheduling";
 import { PrismaActiveAppointmentReader } from "@/modules/scheduling/infrastructure/prisma/prisma-active-appointment-reader";
-import { PrismaProfessionalTimeZoneReader } from "@/modules/scheduling/infrastructure/prisma/prisma-professional-time-zone-reader";
 import { PrismaScheduleReader } from "@/modules/scheduling/infrastructure/prisma/prisma-schedule-reader";
 import { PrismaProfessionalProfileRepository } from "@/modules/profiles/infrastructure/prisma/prisma-professional-profile-repository";
 import { SetProfessionalTimeZoneUseCase } from "@/modules/profiles/application/use-cases/set-professional-time-zone.use-case";
@@ -61,6 +60,12 @@ interface Scenario {
 }
 
 describe("Integración Scheduling: serialización de reservas por el lock de ProfessionalProfile (PostgreSQL)", () => {
+  const schedules = new PrismaScheduleReader();
+  const appointmentReader = new PrismaActiveAppointmentReader();
+  const bookingAdapter = new PrismaAppointmentBookingAdapter({
+    catalogReader: new PrismaCatalogReader(),
+    bookableSlotValidator: new ValidateBookableSlotUseCase(schedules, appointmentReader),
+  });
   const setTimeZoneUseCase = new SetProfessionalTimeZoneUseCase(
     new PrismaProfessionalProfileRepository(),
     new PrismaTransactionRunner(testPrisma!),
@@ -71,7 +76,7 @@ describe("Integración Scheduling: serialización de reservas por el lock de Pro
     new PrismaReservationLock(),
     {
       book: ({ clientProfileId, tenantId, data, tx }) =>
-        AppointmentService.createInTransaction(clientProfileId, data, tenantId, tx),
+        bookingAdapter.createInTransaction(clientProfileId, data, tenantId, tx),
     },
     new PrismaAppointmentOutbox(),
   );
@@ -82,7 +87,7 @@ describe("Integración Scheduling: serialización de reservas por el lock de Pro
     {
       book: async (tenantId, data, tx) => {
         if (!tx) throw new Error("TransactionContext required in guest booking integration.");
-        return AppointmentService.createGuestBooking(data.professionalProfileId, data, tenantId, tx);
+        return bookingAdapter.createGuestInTransaction(data.professionalProfileId, data, tenantId, tx);
       },
     },
     new PrismaTransactionRunner(testPrisma!),
@@ -118,20 +123,6 @@ describe("Integración Scheduling: serialización de reservas por el lock de Pro
     // Appointments consumen el contrato `CatalogReader` y la proyección de disponibilidad; se
     // ensamblan los adaptadores Prisma como lo hace el composition root, para no depender de
     // `app.wiring.ts`.
-    const catalogReader = new PrismaCatalogReader();
-    const schedules = new PrismaScheduleReader();
-    const appointments = new PrismaActiveAppointmentReader();
-    AppointmentService.injectDependencies({
-      catalogReader,
-      availability: new GetAvailabilityUseCase({
-        catalogReader,
-        timeZones: new PrismaProfessionalTimeZoneReader(),
-        schedules,
-        appointments,
-      }),
-      bookableSlotValidator: new ValidateBookableSlotUseCase(schedules, appointments),
-    });
-
     // Calienta la conexión a Neon: la primera invocación puede fallar si el endpoint está
     // suspendido, lo que provocaría un falso negativo en la siembra.
     for (let attempt = 0; attempt < 5; attempt++) {

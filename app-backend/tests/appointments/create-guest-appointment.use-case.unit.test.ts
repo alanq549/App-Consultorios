@@ -29,12 +29,15 @@ describe("Caso de Uso: Crear Cita Guest con Idempotencia (D0-2)", () => {
     startMin: 600,
     endMin: 630,
     status: "PENDING",
+    snapshotStatus: "VERIFIED" as const,
     service: {
       id: 2,
       name: "Consulta",
       description: "Consulta médica",
       durationMin: 30,
       price: "250.00",
+      currency: "MXN",
+      valueSource: "HISTORICAL_SNAPSHOT" as const,
     },
     professional: {
       id: 10,

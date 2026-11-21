@@ -12,23 +12,21 @@
 /// 3. Reserva (normal y guest) vs. `UpdateSchedule`/`DeactivateSchedule`: como máximo una operación
 ///    incompatible confirma y el estado final respeta la cobertura de la agenda.
 ///
-/// El lock de perfil es el MISMO que toman las reservas (`AppointmentService.create/createGuest`):
+/// El lock de perfil es el MISMO que toman las reservas (the authenticated and guest booking use cases):
 /// ambas familias de mutaciones quedan serializadas sobre la fila del perfil.
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import prisma from "@/shared/database/prisma";
-import { AppointmentService } from "@/modules/appointments/appointments.service";
+import { PrismaAppointmentBookingAdapter } from "@/modules/appointments/infrastructure/prisma/prisma-appointment-booking-adapter";
 import { PrismaCatalogReader } from "@/modules/catalog/infrastructure/prisma/prisma-catalog-reader";
 import {
   CreateScheduleUseCase,
   DeactivateScheduleUseCase,
-  GetAvailabilityUseCase,
   UpdateScheduleUseCase,
   ValidateBookableSlotUseCase,
 } from "@/modules/scheduling";
 import { PrismaActiveAppointmentReader } from "@/modules/scheduling/infrastructure/prisma/prisma-active-appointment-reader";
 import { PrismaProfessionalProfileLocator } from "@/modules/scheduling/infrastructure/prisma/prisma-professional-profile-locator";
-import { PrismaProfessionalTimeZoneReader } from "@/modules/scheduling/infrastructure/prisma/prisma-professional-time-zone-reader";
 import { PrismaScheduleReader } from "@/modules/scheduling/infrastructure/prisma/prisma-schedule-reader";
 import { PrismaScheduleRepository } from "@/modules/scheduling/infrastructure/prisma/prisma-schedule-repository";
 import {
@@ -37,6 +35,7 @@ import {
 } from "@/modules/scheduling";
 import { AppError } from "@/shared/errors/AppError";
 import { buildUTCDate } from "@/shared/time/appointment-datetime";
+import { cleanupAppointmentsForProfessional, createAppointmentBookingUseCases } from "../support/appointment-booking-use-cases";
 
 const SUITE_TIMEOUT_MS = 30_000;
 const LOCK_DETECTION_TIMEOUT_MS = 3_000;
@@ -90,8 +89,11 @@ describe("Integración Scheduling: serialización de gestión de horarios por el
   let tenantId = 0;
   let serviceId = 0;
   let clientProfileId = 0;
+  let clientUserId = 0;
   let specialtyId = 0;
   let affiliationId = 0;
+  let bookingAdapter: PrismaAppointmentBookingAdapter;
+  let bookings: ReturnType<typeof createAppointmentBookingUseCases>;
 
   /// Fecha civil (UTC) de mañana y su día ISO: garantiza citas futuras respecto de `now`.
   let civilDate = "";
@@ -104,14 +106,8 @@ describe("Integración Scheduling: serialización de gestión de horarios por el
     const catalogReader = new PrismaCatalogReader();
     const schedules = new PrismaScheduleReader();
     const appointments = new PrismaActiveAppointmentReader();
-    AppointmentService.injectDependencies({
+    bookingAdapter = new PrismaAppointmentBookingAdapter({
       catalogReader,
-      availability: new GetAvailabilityUseCase({
-        catalogReader,
-        timeZones: new PrismaProfessionalTimeZoneReader(),
-        schedules,
-        appointments,
-      }),
       bookableSlotValidator: new ValidateBookableSlotUseCase(schedules, appointments),
     });
 
@@ -207,20 +203,21 @@ describe("Integración Scheduling: serialización de gestión de horarios por el
       select: { id: true },
     });
 
+    clientUserId = clientUser.id;
     clientProfileId = (
       await prisma.clientProfile.create({
         data: { userId: clientUser.id, name: `Cliente ${suffix}` },
         select: { id: true },
       })
     ).id;
+    bookings = createAppointmentBookingUseCases(bookingAdapter);
   }, SUITE_TIMEOUT_MS);
 
   afterAll(async () => {
-    await prisma.appointment
-      .deleteMany({ where: { professionalProfileId } })
-      .catch(() => {});
+    await cleanupAppointmentsForProfessional(prisma, professionalProfileId).catch(() => {});
     await prisma.schedule.deleteMany({ where: { profileId: professionalProfileId } }).catch(() => {});
-    // Guests creados por `createGuest` (nombre prefijado para no tocar datos ajenos).
+    await bookings?.cleanupGuestIdempotency(tenantId).catch(() => {});
+    // Guests creados por el caso de uso guest (nombre prefijado para no tocar datos ajenos).
     await prisma.guestClient
       .deleteMany({ where: { name: { startsWith: `guest-schedconc-${suffix}` } } })
       .catch(() => {});
@@ -244,7 +241,7 @@ describe("Integración Scheduling: serialización de gestión de horarios por el
 
   beforeEach(async () => {
     // Estado limpio por prueba: ni agenda ni citas del perfil se arrastran.
-    await prisma.appointment.deleteMany({ where: { professionalProfileId } });
+    await cleanupAppointmentsForProfessional(prisma, professionalProfileId);
     await prisma.schedule.deleteMany({ where: { profileId: professionalProfileId } });
   });
 
@@ -264,26 +261,22 @@ describe("Integración Scheduling: serialización de gestión de horarios por el
 
   /// Reserva normal (cliente registrado) contra el slot indicado.
   function bookNormal(startMin: number): Promise<unknown> {
-    return AppointmentService.create(
-      clientProfileId,
-      { professionalProfileId, serviceId, date: civilDate, startMin },
+    return bookings.authenticated(
+      clientUserId,
       tenantId,
+      { professionalProfileId, serviceId, date: civilDate, startMin },
     );
   }
 
   /// Reserva guest (invitado) contra el slot indicado.
   function bookGuest(startMin: number): Promise<unknown> {
-    return AppointmentService.createGuest(
+    return bookings.guest(tenantId, `schedule-conc-${suffix}-${startMin}`, {
       professionalProfileId,
-      {
-        professionalProfileId,
-        serviceId,
-        date: civilDate,
-        startMin,
-        guestName: `guest-schedconc-${suffix}-${startMin}`,
-      },
-      tenantId,
-    );
+      serviceId,
+      date: civilDate,
+      startMin,
+      guestName: `guest-schedconc-${suffix}-${startMin}`,
+    });
   }
 
   /// Transacción retenedora que toma el lock de fila del perfil y lo mantiene hasta `release`.
@@ -622,7 +615,7 @@ describe("Integración Scheduling: serialización de gestión de horarios por el
       ).toBe(0);
 
       // Reinicio del estado para evaluar el orden inverso.
-      await prisma.appointment.deleteMany({ where: { professionalProfileId } });
+      await cleanupAppointmentsForProfessional(prisma, professionalProfileId);
       await prisma.schedule.deleteMany({ where: { profileId: professionalProfileId } });
 
       // Orden 2 — la reserva primero: la actualización incompatible se rechaza por cobertura.
@@ -653,7 +646,7 @@ describe("Integración Scheduling: serialización de gestión de horarios por el
 
       await expect(bookGuest(BOOK_START_MIN)).rejects.toBeInstanceOf(AppError);
 
-      await prisma.appointment.deleteMany({ where: { professionalProfileId } });
+      await cleanupAppointmentsForProfessional(prisma, professionalProfileId);
       await prisma.schedule.deleteMany({ where: { profileId: professionalProfileId } });
 
       // Orden 2 — la reserva guest primero: la desactivación incompatible se rechaza por cobertura.

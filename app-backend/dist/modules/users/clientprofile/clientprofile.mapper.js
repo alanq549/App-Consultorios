@@ -6,10 +6,10 @@ class ClientProfileMapper {
         return {
             id: profile.id,
             name: profile.name,
-            lastName: profile.lastName,
-            phone: profile.phone,
-            avatar: profile.avatar,
-            appointmentsCount: profile._count?.appointments ?? 0
+            lastName: profile.lastName ?? null,
+            phone: profile.phone ?? null,
+            avatar: profile.avatar ?? null,
+            appointmentsCount: profile._count?.appointments ?? 0,
         };
     }
 }

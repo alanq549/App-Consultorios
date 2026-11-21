@@ -3,22 +3,24 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
+// ARCHIVO: src/app.ts
+// Debe evaluarse antes que cualquier módulo de rutas: `express-async-errors` parchea
+// `Layer.prototype.handle` en tiempo de carga, así que sólo envuelve las capas creadas DESPUÉS de
+// su importación. Con este orden, el `throw` de los controladores async llega al `errorHandler`.
+require("express-async-errors");
 const express_1 = __importDefault(require("express"));
 const cors_1 = __importDefault(require("cors"));
 const auth_routes_1 = __importDefault(require("./modules/auth/auth.routes"));
-const users_routes_1 = __importDefault(require("./modules/users/users.routes"));
-const config_routes_1 = __importDefault(require("./modules/config/config.routes"));
-const appointments_routes_1 = __importDefault(require("./modules/appointments/appointments.routes"));
-const errorHandler_1 = require("./core/errors/errorHandler");
-const professionalprofile_routes_1 = __importDefault(require("./modules/users/professionalprofile/professionalprofile.routes"));
-const service_routes_1 = __importDefault(require("./modules/services/service.routes"));
-const schedule_routes_1 = __importDefault(require("./modules/schedule/schedule.routes"));
-const notifications_routes_1 = __importDefault(require("./modules/notifications/notifications.routes"));
-const specialty_routes_1 = __importDefault(require("./modules/specialty/specialty.routes"));
-const admin_routes_1 = __importDefault(require("./modules/admin/admin.routes"));
-const reviews_routes_1 = __importDefault(require("./modules/reviews/reviews.routes"));
+const identity_routes_1 = __importDefault(require("./src/modules/identity/http/identity.routes"));
+const users_routes_1 = __importDefault(require("./src/modules/users/users.routes"));
+const config_routes_1 = __importDefault(require("./src/modules/config/config.routes"));
+const appointments_routes_1 = __importDefault(require("./src/modules/appointments/appointments.routes"));
+const errorHandler_1 = require("./shared/http/errorHandler");
+const notifications_routes_1 = __importDefault(require("./src/modules/notifications/notifications.routes"));
+const app_wiring_1 = require("./src/app.wiring");
+const reviews_routes_1 = __importDefault(require("./src/modules/reviews/reviews.routes"));
+const tenancy_routes_1 = __importDefault(require("./src/modules/tenancy/http/tenancy.routes"));
 const path_1 = __importDefault(require("path"));
-require("express-async-errors");
 const app = (0, express_1.default)();
 // 🔹 CORS aquí
 app.use((0, cors_1.default)({
@@ -26,20 +28,32 @@ app.use((0, cors_1.default)({
     credentials: true, // si envías cookies
 }));
 app.use(express_1.default.json());
-// Para servir archivos estaticos (como imagenes de avatar y certificados)
-app.use("/img", express_1.default.static("public/img"));
-app.use("/avatars", express_1.default.static(path_1.default.resolve(__dirname, "../public/img/avatars")));
-app.use("/certificates", express_1.default.static("public/certificates"));
+// 🔹 Cabecera de seguridad para prevenir MIME-sniffing
+app.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    next();
+});
+// Para servir archivos estáticos (imágenes de avatar) con nosniff forzado
+const staticOptions = {
+    setHeaders: (res) => {
+        res.setHeader("X-Content-Type-Options", "nosniff");
+    },
+};
+app.use("/img", express_1.default.static("public/img", staticOptions));
+app.use("/avatars", express_1.default.static(path_1.default.resolve(__dirname, "../public/img/avatars"), staticOptions));
+// Nota (Fase 4 D6): Se retira express.static('/certificates'); la entrega es privada y autenticada.
 // Rutas
+app.use("/api/auth", identity_routes_1.default);
 app.use("/api/auth", auth_routes_1.default);
-app.use("/api/admin", admin_routes_1.default);
-app.use("/api/specialties", specialty_routes_1.default);
-app.use("/api/users", users_routes_1.default); // otros endpoints usan json solo es avatar el que usa multipart/form-data, y multer lo maneja internamente sin afectar a los demás endpoints
+app.use("/api/tenancy", tenancy_routes_1.default);
+app.use("/api/admin", app_wiring_1.adminRouter);
+app.use("/api/specialties", app_wiring_1.specialtyRouter);
+app.use("/api/users", users_routes_1.default);
 app.use("/api/config", config_routes_1.default);
 app.use("/api/appointments", appointments_routes_1.default);
-app.use("/api/professionals", professionalprofile_routes_1.default);
-app.use("/api/services", service_routes_1.default);
-app.use("/api/schedules", schedule_routes_1.default);
+app.use("/api/professionals", app_wiring_1.professionalProfileRouter);
+app.use("/api/services", app_wiring_1.serviceOfferRouter);
+app.use("/api/schedules", app_wiring_1.scheduleRouter);
 app.use("/api/notifications", notifications_routes_1.default);
 app.use("/api/reviews", reviews_routes_1.default);
 // siempre al final:

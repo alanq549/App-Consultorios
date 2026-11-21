@@ -65,7 +65,7 @@ describe("ValidateBookableSlotUseCase", () => {
       startMin: 720,
       startsAt: new Date("2027-01-04T12:00:00.000Z"),
       endsAt: new Date("2027-01-04T12:30:00.000Z"),
-    }, tx)).rejects.toMatchObject<BookableSlotRejectedError>({ reason: "OUT_OF_HOURS" });
+    }, tx)).rejects.toMatchObject({ reason: "OUT_OF_HOURS" } satisfies Partial<BookableSlotRejectedError>);
     expect(appointments.listOccupiedByProfileWindow).not.toHaveBeenCalled();
   });
 
@@ -79,8 +79,8 @@ describe("ValidateBookableSlotUseCase", () => {
       endsAt: new Date("2027-01-04T10:45:00.000Z"),
       timeZone: "UTC",
     }]);
-    await expect(useCase.validate(slot, tx)).rejects.toMatchObject<BookableSlotRejectedError>({
+    await expect(useCase.validate(slot, tx)).rejects.toMatchObject({
       reason: "OCCUPIED",
-    });
+    } satisfies Partial<BookableSlotRejectedError>);
   });
 });

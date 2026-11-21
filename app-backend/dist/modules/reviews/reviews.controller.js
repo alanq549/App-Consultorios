@@ -25,8 +25,15 @@ class ReviewsController {
                     .status(400)
                     .json({ message: "Invalid professional profile id" });
             }
-            const reviews = await reviews_service_1.ReviewsService.getProfessionalReviews(professionalProfileId);
-            res.json(reviews);
+            const tenantId = res.locals.tenantId;
+            const reviews = await reviews_service_1.ReviewsService.getProfessionalReviews(professionalProfileId, tenantId);
+            // El profesional no pertenece al tenant seleccionado: respuesta uniforme de no encontrado.
+            if (reviews === null) {
+                return res.status(404).json({
+                    message: "Perfil profesional no encontrado",
+                });
+            }
+            return res.json(reviews);
         }
         catch (err) {
             next(err);
@@ -34,8 +41,9 @@ class ReviewsController {
     }
     static async getByAppointments(req, res, next) {
         try {
-            const { appointmentIds } = req.body;
-            const reviews = await reviews_service_1.ReviewsService.getByAppointments(appointmentIds);
+            // Sólo se devuelven las reseñas de citas en las que el usuario autenticado participa.
+            const { appointmentIds } = reviews_dto_1.GetReviewsByAppointmentsDTO.parse(req.body);
+            const reviews = await reviews_service_1.ReviewsService.getByAppointments(appointmentIds, req.user.id);
             res.json(reviews);
         }
         catch (err) {
@@ -49,8 +57,12 @@ class ReviewsController {
             if (Number.isNaN(appointmentId)) {
                 return res.status(400).json({ message: "Invalid appointment id" });
             }
-            const review = await reviews_service_1.ReviewsService.getByAppointment(appointmentId);
-            res.json(review);
+            const review = await reviews_service_1.ReviewsService.getByAppointment(appointmentId, req.user.id);
+            // Sin participación en la cita: respuesta uniforme de no encontrado.
+            if (review === null) {
+                return res.status(404).json({ message: "Reseña no encontrada" });
+            }
+            return res.json(review);
         }
         catch (err) {
             next(err);

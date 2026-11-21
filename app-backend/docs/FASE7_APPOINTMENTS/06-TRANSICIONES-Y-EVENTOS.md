@@ -41,3 +41,9 @@ Usar los mismos casos de uso y reglas para comandos HTTP y transiciones automát
 - Una operación confirmada produce outbox idempotente; rollback no deja evento; crash entre entrega y ACK reintenta sin efecto duplicado. Probar orden entre dos eventos de la misma versión y versiones sucesivas, bloqueo por DLQ, y redrive con presupuesto nuevo acotado sin borrar el historial ni cambiar `eventId`.
 - Observabilidad identifica eventos pendientes/fallidos y citas legacy omitidas.
 - Probar vencimiento/renovación competida de lease, agotamiento del presupuesto por generación, máximo de 3 redrives, persistencia de auditorías, alertas DLQ y retención/purga por edad.
+
+## Nota operativa de desarrollo (2026-11-20)
+
+- El worker necesita que estén aplicadas las migraciones `20261120100000_appointment_created_outbox` y `20261120140000_appointment_outbox_delivery_contract`. En el entorno de desarrollo configurado faltaban seis migraciones; tras confirmación del owner se ejecutó `npx prisma migrate deploy`, se verificaron las tablas del outbox y se comprobó el historial de las seis migraciones.
+- La primera ejecución de `npm run dev` después de migrar encontró ofertas seed legacy sin afiliación reservable. El seed ahora omite solo la cita demo que depende de esas ofertas; conserva los perfiles/usuarios seed y mantiene estricta la función de seed para fixtures reservables. La integración PostgreSQL seed pasó 4/4.
+- `npm run dev` completó los seeds y abrió el puerto HTTP local. Una solicitud vacía a `/api/auth/register` recibió `400` de validación, confirmando conectividad de la ruta sin crear un usuario.

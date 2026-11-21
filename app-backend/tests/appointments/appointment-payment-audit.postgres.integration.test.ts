@@ -3,9 +3,11 @@ import crypto from "node:crypto";
 import express from "express";
 import request from "supertest";
 import { Prisma, PrismaClient } from "@prisma/client";
-import { AppointmentService } from "@/modules/appointments/appointments.service";
 import { createPrismaTransactionContext, PrismaTransactionRunner } from "@/shared/database/prisma-transaction-context";
 import type { TransactionContext, TransactionRunner } from "@/shared/database/prisma-transaction-context";
+import { PrismaAppointmentPaymentRepository } from "@/modules/appointments/infrastructure/prisma/prisma-appointment-payment-repository";
+import { UpdateAppointmentPaymentUseCase } from "@/modules/appointments/application/use-cases/lifecycle/update-appointment-payment.use-case";
+import { ReadAppointmentPaymentAuditUseCase } from "@/modules/appointments/application/use-cases/reads/read-appointment-payment-audit.use-case";
 import { AppointmentsController } from "@/modules/appointments/appointments.controller";
 import { authMiddleware } from "@/middlewares/auth.middleware";
 import { errorHandler } from "@/shared/http/errorHandler";
@@ -19,6 +21,7 @@ const rollbackMarker = "__ROLLBACK_PAYMENT_AUDIT_FIXTURE__";
 const httpApp = express();
 httpApp.get("/api/appointments/:id/payment-audit", authMiddleware, AppointmentsController.paymentAudit);
 httpApp.use(errorHandler);
+const paymentRepository = new PrismaAppointmentPaymentRepository();
 
 describe.skipIf(process.env.RUN_POSTGRES_INTEGRATION !== "1")("Appointment payment audit PostgreSQL integration", () => {
   beforeAll(async () => {
@@ -96,8 +99,9 @@ describe.skipIf(process.env.RUN_POSTGRES_INTEGRATION !== "1")("Appointment payme
     const commandId = crypto.randomUUID();
     await inRollbackFixture(async ({ appointmentId, ownerUserId, runner, tx }) => {
       const input = { status: "CONFIRMED" as const, reasonCode: "MANUAL_PAYMENT_RECEIVED", commandId };
-      expect(await AppointmentService.updatePaymentByProfessional(ownerUserId, appointmentId, input, runner)).toEqual({ payment: "CONFIRMED", replayed: false });
-      expect(await AppointmentService.updatePaymentByProfessional(ownerUserId, appointmentId, input, runner)).toEqual({ payment: "CONFIRMED", replayed: true });
+      const update = new UpdateAppointmentPaymentUseCase(runner, paymentRepository);
+      expect(await update.execute({ userId: ownerUserId, appointmentId, ...input })).toEqual({ payment: "CONFIRMED", replayed: false });
+      expect(await update.execute({ userId: ownerUserId, appointmentId, ...input })).toEqual({ payment: "CONFIRMED", replayed: true });
       expect(await tx.appointment.findUnique({ where: { id: appointmentId }, select: { payment: true } })).toEqual({ payment: "CONFIRMED" });
       expect(await tx.appointmentPaymentTransition.count({ where: { appointmentId, action: "TRANSITION" } })).toBe(1);
     });
@@ -115,9 +119,11 @@ describe.skipIf(process.env.RUN_POSTGRES_INTEGRATION !== "1")("Appointment payme
       await bothReadInitialState;
     };
     const hooks = { afterReadBeforeCompareAndSet };
+    const runner = new PrismaTransactionRunner(testPrisma);
+    const update = new UpdateAppointmentPaymentUseCase(runner, paymentRepository, hooks);
     const outcomes = await Promise.allSettled([
-      AppointmentService.updatePaymentByProfessional(ownerUserId, appointmentId, { status: "CONFIRMED", reasonCode: "MANUAL_PAYMENT_RECEIVED", commandId: crypto.randomUUID() }, new PrismaTransactionRunner(testPrisma), hooks),
-      AppointmentService.updatePaymentByProfessional(ownerUserId, appointmentId, { status: "FAILED", reasonCode: "PAYMENT_ATTEMPT_FAILED", commandId: crypto.randomUUID() }, new PrismaTransactionRunner(testPrisma), hooks),
+      update.execute({ userId: ownerUserId, appointmentId, status: "CONFIRMED", reasonCode: "MANUAL_PAYMENT_RECEIVED", commandId: crypto.randomUUID() }),
+      update.execute({ userId: ownerUserId, appointmentId, status: "FAILED", reasonCode: "PAYMENT_ATTEMPT_FAILED", commandId: crypto.randomUUID() }),
     ]);
     expect(arrivals).toBe(2);
     const winners = outcomes.filter((outcome) => outcome.status === "fulfilled");
@@ -134,11 +140,11 @@ describe.skipIf(process.env.RUN_POSTGRES_INTEGRATION !== "1")("Appointment payme
 
   it("rejects TRUNCATE at the database boundary", async () => {
     await inRollbackFixture(async ({ appointmentId, ownerUserId, runner, tx }) => {
-      await AppointmentService.updatePaymentByProfessional(ownerUserId, appointmentId, {
+      await new UpdateAppointmentPaymentUseCase(runner, paymentRepository).execute({ userId: ownerUserId, appointmentId,
         status: "CONFIRMED",
         reasonCode: "MANUAL_PAYMENT_RECEIVED",
         commandId: crypto.randomUUID(),
-      }, runner);
+      });
       await tx.$executeRawUnsafe("SAVEPOINT payment_audit_truncate_guard");
       await expect(tx.$executeRawUnsafe('TRUNCATE TABLE "AppointmentPaymentTransition"')).rejects.toThrow("append-only");
       await tx.$executeRawUnsafe("ROLLBACK TO SAVEPOINT payment_audit_truncate_guard");
@@ -152,17 +158,19 @@ describe.skipIf(process.env.RUN_POSTGRES_INTEGRATION !== "1")("Appointment payme
       await inRollbackFixture(async ({ appointmentId, ownerUserId, runner, tx }) => {
         const reader = ownerUserId + 1_000_000_000;
         process.env.APPOINTMENT_PAYMENT_AUDIT_READ_USER_IDS = String(reader);
-        await AppointmentService.updatePaymentByProfessional(ownerUserId, appointmentId, { status: "FAILED", reasonCode: "PAYMENT_ATTEMPT_FAILED", commandId: crypto.randomUUID() }, runner);
-        await AppointmentService.updatePaymentByProfessional(ownerUserId, appointmentId, { status: "CONFIRMED", reasonCode: "LATE_PAYMENT_RECEIVED", commandId: crypto.randomUUID() }, runner);
-        const firstPage = await AppointmentService.readPaymentAudit(reader, appointmentId, { limit: 1 }, runner);
+        const update = new UpdateAppointmentPaymentUseCase(runner, paymentRepository);
+        const auditUseCase = new ReadAppointmentPaymentAuditUseCase(runner, paymentRepository, [reader]);
+        await update.execute({ userId: ownerUserId, appointmentId, status: "FAILED", reasonCode: "PAYMENT_ATTEMPT_FAILED", commandId: crypto.randomUUID() });
+        await update.execute({ userId: ownerUserId, appointmentId, status: "CONFIRMED", reasonCode: "LATE_PAYMENT_RECEIVED", commandId: crypto.randomUUID() });
+        const firstPage = await auditUseCase.execute(reader, appointmentId, { limit: 1 });
         expect(firstPage.events).toHaveLength(1);
         expect(firstPage.events.every((event) => event.action === "TRANSITION")).toBe(true);
         expect(firstPage.nextCursor).toBe(firstPage.events[0].id);
-        const secondPage = await AppointmentService.readPaymentAudit(reader, appointmentId, { limit: 1, cursor: firstPage.nextCursor! }, runner);
+        const secondPage = await auditUseCase.execute(reader, appointmentId, { limit: 1, cursor: firstPage.nextCursor! });
         expect(secondPage.events).toHaveLength(1);
         expect(secondPage.events.every((event) => event.action === "TRANSITION")).toBe(true);
         expect(await tx.appointmentPaymentTransition.count({ where: { appointmentId, action: "READ", actorRef: `user:${reader}` } })).toBe(2);
-        await expect(AppointmentService.readPaymentAudit(reader + 1, appointmentId, { limit: 10 }, runner)).rejects.toMatchObject({ statusCode: 403 });
+        await expect(auditUseCase.execute(reader + 1, appointmentId, { limit: 10 })).rejects.toMatchObject({ statusCode: 403 });
       });
     } finally {
       if (previous === undefined) delete process.env.APPOINTMENT_PAYMENT_AUDIT_READ_USER_IDS;
@@ -173,17 +181,21 @@ describe.skipIf(process.env.RUN_POSTGRES_INTEGRATION !== "1")("Appointment payme
   it("enforces owner/capability authorization over HTTP and persists the successful READ", async () => {
     const { appointmentId, ownerUserId } = await createCommittedFixture();
     const runner = new PrismaTransactionRunner(testPrisma);
-    await AppointmentService.updatePaymentByProfessional(ownerUserId, appointmentId, {
+    await new UpdateAppointmentPaymentUseCase(runner, paymentRepository).execute({ userId: ownerUserId, appointmentId,
       status: "FAILED",
       reasonCode: "PAYMENT_ATTEMPT_FAILED",
       commandId: crypto.randomUUID(),
-    }, runner);
+    });
     const tokenService = new JwtAccessTokenService();
     const unauthorizedUserId = ownerUserId + 2_000_000_000;
     const capabilityUserId = ownerUserId + 1_000_000_000;
     const previous = process.env.APPOINTMENT_PAYMENT_AUDIT_READ_USER_IDS;
     try {
       delete process.env.APPOINTMENT_PAYMENT_AUDIT_READ_USER_IDS;
+      AppointmentsController.injectDependencies({
+        updateAppointmentPaymentUseCase: new UpdateAppointmentPaymentUseCase(runner, paymentRepository),
+        readAppointmentPaymentAuditUseCase: new ReadAppointmentPaymentAuditUseCase(runner, paymentRepository, []),
+      });
       const denied = await request(httpApp)
         .get(`/api/appointments/${appointmentId}/payment-audit`)
         .set("Authorization", `Bearer ${tokenService.sign({ id: unauthorizedUserId, role: "ADMIN" })}`);
@@ -191,6 +203,10 @@ describe.skipIf(process.env.RUN_POSTGRES_INTEGRATION !== "1")("Appointment payme
       expect(await testPrisma.appointmentPaymentTransition.count({ where: { appointmentId, action: "READ" } })).toBe(0);
 
       process.env.APPOINTMENT_PAYMENT_AUDIT_READ_USER_IDS = String(capabilityUserId);
+      AppointmentsController.injectDependencies({
+        updateAppointmentPaymentUseCase: new UpdateAppointmentPaymentUseCase(runner, paymentRepository),
+        readAppointmentPaymentAuditUseCase: new ReadAppointmentPaymentAuditUseCase(runner, paymentRepository, [capabilityUserId]),
+      });
       const allowed = await request(httpApp)
         .get(`/api/appointments/${appointmentId}/payment-audit?limit=10`)
         .set("Authorization", `Bearer ${tokenService.sign({ id: capabilityUserId, role: "ADMIN" })}`);

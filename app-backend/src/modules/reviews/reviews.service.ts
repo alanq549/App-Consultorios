@@ -4,6 +4,7 @@ import { Prisma } from "@prisma/client";
 import { NotificationService } from "../notifications/notifications.service";
 import { AppError } from "@/shared/errors/AppError";
 import { PrismaActiveAffiliationChecker } from "@/modules/profiles/affiliations/infrastructure/prisma/prisma-active-affiliation-checker";
+import type { AppointmentReviewEligibilityPort } from "@/modules/appointments/application/ports/appointment-review-eligibility.port";
 
 /// Alcance multi-tenant de las reseñas: `Review` no guarda `tenantId`, así que la pertenencia del
 /// profesional al tenant solicitado se deriva de su afiliación activa. Las superficies por
@@ -13,34 +14,31 @@ const activeAffiliationChecker = new PrismaActiveAffiliationChecker();
 
 
 export class ReviewsService {
+  private static appointmentEligibility?: AppointmentReviewEligibilityPort;
+
+  static injectAppointmentEligibility(port: AppointmentReviewEligibilityPort): void {
+    this.appointmentEligibility = port;
+  }
+
+  private static getAppointmentEligibility(): AppointmentReviewEligibilityPort {
+    if (!this.appointmentEligibility) {
+      throw new Error("La elegibilidad de cita para Reviews no está configurada en el composition root.");
+    }
+    return this.appointmentEligibility;
+  }
 
   static async create(userId: number, data: CreateReviewInput) {
-  const appointment = await prisma.appointment.findUnique({
-    where: { id: data.appointmentId },
-    include: {
-      review: true,
-      // Se necesita el `userId` del profesional (no el id de su perfil) para notificarle.
-      professional: { select: { userId: true } },
-    },
-  });
+  const appointment = await this.getAppointmentEligibility().findClientReviewTarget(
+    data.appointmentId,
+    userId,
+  );
 
   if (!appointment) throw new AppError("Cita no encontrada", 404);
-
-  const clientProfile = await prisma.clientProfile.findUnique({
-    where: { userId },
-  });
-
-  if (!clientProfile) throw new AppError("Perfil de cliente no encontrado", 404);
-
-  // Sólo el cliente dueño de la cita puede reseñarla. La denegación es uniforme (404) para no
-  // revelar la existencia de citas ajenas.
-  if (appointment.clientProfileId !== clientProfile.id)
-    throw new AppError("Cita no encontrada", 404);
 
   if (appointment.status !== "COMPLETED")
     throw new AppError("La cita no está completada", 400);
 
-  if (appointment.review) throw new AppError("La reseña ya existe", 409);
+  if (appointment.hasReview) throw new AppError("La reseña ya existe", 409);
 
   const review = await prisma.$transaction(async (tx) => {
     const review = await tx.review.create({
@@ -64,8 +62,8 @@ export class ReviewsService {
   // transacción y no deben revertirse (ni devolver error al cliente) si falla el aviso.
   try {
     await NotificationService.notifyReview(
-      appointment.professional.userId,
-      appointment.id,
+      appointment.professionalUserId,
+      appointment.appointmentId,
     );
   } catch (error) {
     console.error("No se pudo notificar la nueva reseña al profesional", error);
@@ -87,37 +85,13 @@ export class ReviewsService {
           return null;
         }
 
-        return prisma.review.findMany({
-        where: {
-            appointment: {
-            professionalProfileId,
-            },
-        },
-        include: {
-            appointment: {
-            include: {
-                // Proyección pública: sólo los datos de presentación del cliente. Se excluyen
-                // contacto (phone) e identificadores internos (userId), que el middleware de tenant
-                // no limita.
-                clientProfile: {
-                select: { name: true, lastName: true, avatar: true },
-                },
-            },
-            },
-        },
-        orderBy: {
-            createdAt: "desc",
-        },
-        });
+        return this.getAppointmentEligibility().findProfessionalReviews(professionalProfileId);
     }
 
     /// Lectura por propiedad: sólo el cliente dueño de la cita o su profesional pueden leer la
     /// reseña. Cualquier otro usuario obtiene `null` (404 uniforme en el controlador).
     static async getByAppointment(appointmentId: number, userId: number) {
-        const isParticipant = await this.isAppointmentParticipant(
-          appointmentId,
-          userId,
-        );
+        const isParticipant = await this.getAppointmentEligibility().isParticipant(appointmentId, userId);
 
         if (!isParticipant) {
           return null;
@@ -131,33 +105,16 @@ export class ReviewsService {
     /// Lectura por propiedad en lote: se descartan los IDs de citas en las que el usuario no
     /// participa, de modo que nunca se filtran reseñas ajenas aunque el cliente los solicite.
     static async getByAppointments(appointmentIds: number[], userId: number) {
+  const participantAppointmentIds = await this.getAppointmentEligibility().findParticipantAppointmentIds(
+    appointmentIds,
+    userId,
+  );
   return prisma.review.findMany({
     where: {
-      appointmentId: {
-        in: appointmentIds,
-      },
-      appointment: {
-        OR: [{ clientProfile: { userId } }, { professional: { userId } }],
-      },
+      appointmentId: { in: participantAppointmentIds },
     },
   });
 }
-
-  /// Determina si el usuario participa en la cita (como cliente dueño o como profesional).
-  private static async isAppointmentParticipant(
-    appointmentId: number,
-    userId: number,
-  ): Promise<boolean> {
-    const appointment = await prisma.appointment.findFirst({
-      where: {
-        id: appointmentId,
-        OR: [{ clientProfile: { userId } }, { professional: { userId } }],
-      },
-      select: { id: true },
-    });
-
-    return appointment !== null;
-  }
 
   static async updateProfessionalRating(
     tx: Prisma.TransactionClient,

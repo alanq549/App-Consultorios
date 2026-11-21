@@ -1,50 +1,108 @@
 "use strict";
-var __importDefault = (this && this.__importDefault) || function (mod) {
-    return (mod && mod.__esModule) ? mod : { "default": mod };
-};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.AppointmentsController = void 0;
-const appointments_service_1 = require("./appointments.service");
 const appointments_dto_1 = require("./appointments.dto");
-const prisma_1 = __importDefault(require("../../core/prisma"));
+const zoned_datetime_1 = require("@/shared/time/zoned-datetime");
+const scheduling_1 = require("@/modules/scheduling");
+const zod_1 = require("zod");
+const appointment_read_cursor_1 = require("./application/use-cases/reads/appointment-read-cursor");
 class AppointmentsController {
-    // crear una cita
+    static injectDependencies(deps) {
+        this.dependencies = deps;
+    }
+    static getCreateGuestUseCase() {
+        const useCase = this.dependencies?.createGuestAppointmentUseCase;
+        if (!useCase)
+            throw new Error("La reserva guest no está configurada.");
+        return useCase;
+    }
+    static getCreateAppointmentUseCase() {
+        const useCase = this.dependencies?.createAppointmentUseCase;
+        if (!useCase)
+            throw new Error("La reserva autenticada no está configurada.");
+        return useCase;
+    }
+    static getApplyLegalHoldUseCase() {
+        const useCase = this.dependencies?.applyGuestLegalHoldUseCase;
+        if (!useCase)
+            throw new Error("La aplicación de legal hold no está configurada en el composition root.");
+        return useCase;
+    }
+    static getReleaseLegalHoldUseCase() {
+        const useCase = this.dependencies?.releaseGuestLegalHoldUseCase;
+        if (!useCase)
+            throw new Error("La liberación de legal hold no está configurada en el composition root.");
+        return useCase;
+    }
+    static getRetryRetentionJobUseCase() {
+        const useCase = this.dependencies?.retryGuestRetentionJobUseCase;
+        if (!useCase)
+            throw new Error("El reintento de retención no está configurado en el composition root.");
+        return useCase;
+    }
+    // Crear una cita autenticada (cliente)
     static async create(req, res, next) {
         try {
-            // 1️⃣ Obtener el profile real del usuario
-            const clientProfile = await prisma_1.default.clientProfile.findUnique({
-                where: { userId: req.user.id },
-            });
-            if (!clientProfile) {
-                throw new Error("Perfil de cliente no existe");
-            }
-            const clientProfileId = clientProfile.id;
+            const tenantId = res.locals.tenantId;
             // 2️⃣ Validar + tipar con Zod
             const data = appointments_dto_1.CreateAppointmentSchema.parse(req.body);
             // 3️⃣ Crear la cita
-            const appointment = await appointments_service_1.AppointmentService.create(clientProfileId, data);
-            res.status(201).json(appointment);
+            const appointment = await AppointmentsController.getCreateAppointmentUseCase().execute({
+                actorUserId: req.user.id,
+                tenantId,
+                data,
+            });
+            // Recurso de reserva no encontrado: respuesta uniforme (D0-2) sin revelar cuál recurso falta.
+            if (appointment === null) {
+                return res.status(404).json({
+                    message: "No se encontró el profesional o servicio solicitado",
+                });
+            }
+            return res.status(201).json(appointment);
         }
         catch (err) {
             next(err);
         }
     }
-    //crear cita para guests (cliente no registrado/ocasional)
+    // Crear cita para guests (cliente no registrado/ocasional)
     static async createGuest(req, res, next) {
         try {
             // Validar la data con Zod (schema para guests)
             const guestData = appointments_dto_1.CreateGuestAppointmentSchema.parse(req.body);
-            // 1️⃣ Obtener el professionalProfileId desde la data validada
-            const professionalProfileId = guestData.professionalProfileId;
-            // 2️⃣ Crear la cita
-            const appointment = await appointments_service_1.AppointmentService.createGuest(professionalProfileId, guestData);
-            res.status(201).json(appointment);
+            const tenantId = res.locals.tenantId;
+            // IP segura y encabezado de idempotencia (D0-2)
+            const ip = req.ip ||
+                req.headers["x-forwarded-for"]?.split(",")[0]?.trim() ||
+                "127.0.0.1";
+            const idempotencyKey = req.headers["idempotency-key"] || req.headers["Idempotency-Key"];
+            const useCase = AppointmentsController.getCreateGuestUseCase();
+            const result = await useCase.execute({
+                tenantId,
+                ip,
+                idempotencyKeyHeader: idempotencyKey,
+                data: guestData,
+            });
+            // Recurso de reserva no encontrado: respuesta uniforme (D0-2) sin revelar cuál recurso falta.
+            if (result === null) {
+                return res.status(404).json({
+                    message: "No se encontró el profesional o servicio solicitado",
+                });
+            }
+            // Replay idempotente (D0-2): respuesta mínima sin PII ni snapshots
+            if (result.type === "REPLAY") {
+                res.setHeader("Idempotency-Replayed", "true");
+                return res.status(200).json({
+                    appointmentId: result.appointmentId,
+                    replayed: true,
+                });
+            }
+            return res.status(201).json(result.appointment);
         }
         catch (err) {
             next(err);
         }
     }
-    // actualizar estado de cita (confirmar o cancelar) solo el profesional puede hacer esto
+    // Actualizar estado de cita (confirmar o cancelar) solo el profesional puede hacer esto
     static async updateStatus(req, res, next) {
         try {
             // 1️⃣ Validar autenticación
@@ -59,17 +117,125 @@ class AppointmentsController {
             // 3️⃣ Validar body
             const { status } = appointments_dto_1.UpdateAppointmentStatusSchema.parse(req.body);
             // 4️⃣ Llamar al service
-            const updated = await appointments_service_1.AppointmentService.updateStatusByProfessional(req.user.id, appointmentId, status);
+            const updated = status === "CONFIRMED"
+                ? await AppointmentsController.requireConfirmAppointmentUseCase().execute({ professionalUserId: req.user.id, appointmentId })
+                : await AppointmentsController.requireCancelAppointmentUseCase().execute({ actor: "PROFESSIONAL", userId: req.user.id, appointmentId });
             res.json(updated);
         }
         catch (err) {
             next(err);
         }
     }
+    // POST /:id/cancel — solo el participante cliente, nunca un guest, puede cancelar su cita.
+    static async cancelByClient(req, res, next) {
+        try {
+            if (!req.user)
+                throw new Error("No autenticado");
+            const appointmentId = Number(req.params.id);
+            if (!Number.isSafeInteger(appointmentId) || appointmentId <= 0) {
+                throw new Error("ID de cita inválido");
+            }
+            const updated = await AppointmentsController.requireCancelAppointmentUseCase().execute({ actor: "CLIENT", userId: req.user.id, appointmentId });
+            return res.json(updated);
+        }
+        catch (error) {
+            next(error);
+        }
+    }
+    static requireConfirmAppointmentUseCase() {
+        const useCase = this.dependencies?.confirmAppointmentUseCase;
+        if (!useCase)
+            throw new Error("La confirmación de citas no está configurada.");
+        return useCase;
+    }
+    static requireCancelAppointmentUseCase() {
+        const useCase = this.dependencies?.cancelAppointmentUseCase;
+        if (!useCase)
+            throw new Error("La cancelación de citas no está configurada.");
+        return useCase;
+    }
+    static async redriveOutboxEvent(req, res, next) {
+        try {
+            if (!req.user)
+                throw new Error("No autenticado");
+            const eventId = zod_1.z.string().uuid().parse(req.params.eventId);
+            const input = zod_1.z.object({
+                reasonCode: zod_1.z.string().trim().min(1).max(80),
+                reasonText: zod_1.z.string().trim().max(500).optional(),
+            }).parse(req.body);
+            const useCase = this.dependencies?.redriveAppointmentOutboxUseCase;
+            if (!useCase)
+                throw new Error("Outbox redrive no está configurado.");
+            await useCase.execute({ actorUserId: req.user.id, eventId, ...input });
+            return res.status(202).json({ eventId, status: "PENDING" });
+        }
+        catch (error) {
+            next(error);
+        }
+    }
+    static async recordOutboxDeadDecision(req, res, next) {
+        try {
+            if (!req.user)
+                throw new Error("No autenticado");
+            const eventId = zod_1.z.string().uuid().parse(req.params.eventId);
+            const input = zod_1.z.object({
+                action: zod_1.z.enum(["KEEP_DEAD", "REQUEST_POLICY_CHANGE"]),
+                reasonCode: zod_1.z.string().trim().min(1).max(80),
+                reasonText: zod_1.z.string().trim().max(500).optional(),
+            }).parse(req.body);
+            const useCase = this.dependencies?.redriveAppointmentOutboxUseCase;
+            if (!useCase)
+                throw new Error("Outbox redrive no está configurado.");
+            await useCase.recordDeadEventDecision({ actorUserId: req.user.id, eventId, ...input });
+            return res.status(201).json({ eventId, action: input.action });
+        }
+        catch (error) {
+            next(error);
+        }
+    }
+    static async updatePayment(req, res, next) {
+        try {
+            if (!req.user)
+                throw new Error("No autenticado");
+            const appointmentId = Number(req.params.id);
+            if (!Number.isSafeInteger(appointmentId) || appointmentId <= 0)
+                throw new Error("ID de cita inválido");
+            const input = appointments_dto_1.UpdateAppointmentPaymentSchema.parse(req.body);
+            const useCase = AppointmentsController.dependencies?.updateAppointmentPaymentUseCase;
+            if (!useCase)
+                throw new Error("La actualización de pago no está configurada.");
+            return res.json(await useCase.execute({ userId: req.user.id, appointmentId, ...input }));
+        }
+        catch (error) {
+            next(error);
+        }
+    }
+    static async paymentAudit(req, res, next) {
+        try {
+            if (!req.user)
+                throw new Error("No autenticado");
+            const appointmentId = Number(req.params.id);
+            if (!Number.isSafeInteger(appointmentId) || appointmentId <= 0)
+                throw new Error("ID de cita inválido");
+            const pagination = appointments_dto_1.ReadAppointmentPaymentAuditQuerySchema.parse(req.query);
+            const useCase = AppointmentsController.dependencies?.readAppointmentPaymentAuditUseCase;
+            if (!useCase)
+                throw new Error("La auditoría de pago no está configurada.");
+            return res.json(await useCase.execute(req.user.id, appointmentId, pagination));
+        }
+        catch (error) {
+            next(error);
+        }
+    }
     // Historial de todas las citas del usuario
     static async history(req, res, next) {
         try {
-            const appointments = await appointments_service_1.AppointmentService.getAppointmentsByUser(req.user.id);
+            if (!req.user)
+                throw new Error("No autenticado");
+            const useCase = AppointmentsController.dependencies?.getAppointmentHistoryUseCase;
+            if (!useCase)
+                throw new Error("La lectura de historial no está configurada.");
+            const appointments = await useCase.execute(req.user.id);
             res.json(appointments);
         }
         catch (err) {
@@ -79,11 +245,50 @@ class AppointmentsController {
     // Próximas citas del usuario
     static async upcoming(req, res, next) {
         try {
-            const appointments = await appointments_service_1.AppointmentService.getUpcomingAppointmentsByUser(req.user.id);
+            if (!req.user)
+                throw new Error("No autenticado");
+            const useCase = AppointmentsController.dependencies?.getUpcomingAppointmentsUseCase;
+            if (!useCase)
+                throw new Error("La lectura de próximas citas no está configurada.");
+            const appointments = await useCase.execute(req.user.id);
             res.json(appointments);
         }
         catch (err) {
             next(err);
+        }
+    }
+    static async historyV2(req, res, next) {
+        try {
+            if (!req.user)
+                throw new Error("No autenticado");
+            const query = appointments_dto_1.AppointmentReadPageQuerySchema.parse(req.query);
+            const useCase = AppointmentsController.dependencies?.getAppointmentHistoryUseCase;
+            if (!useCase)
+                throw new Error("La lectura paginada de citas no está configurada.");
+            return res.json(await useCase.executePage({ userId: req.user.id, ...query }));
+        }
+        catch (error) {
+            if (error instanceof appointment_read_cursor_1.InvalidAppointmentReadCursorError) {
+                return res.status(400).json({ message: "Cursor de citas inválido" });
+            }
+            next(error);
+        }
+    }
+    static async upcomingV2(req, res, next) {
+        try {
+            if (!req.user)
+                throw new Error("No autenticado");
+            const query = appointments_dto_1.AppointmentReadPageQuerySchema.parse(req.query);
+            const useCase = AppointmentsController.dependencies?.getUpcomingAppointmentsUseCase;
+            if (!useCase)
+                throw new Error("La lectura paginada de citas no está configurada.");
+            return res.json(await useCase.executePage({ userId: req.user.id, ...query }));
+        }
+        catch (error) {
+            if (error instanceof appointment_read_cursor_1.InvalidAppointmentReadCursorError) {
+                return res.status(400).json({ message: "Cursor de citas inválido" });
+            }
+            next(error);
         }
     }
     // GET /api/appointments/availability?professionalId=1&serviceId=2&date=2026-01-14
@@ -92,17 +297,84 @@ class AppointmentsController {
             const professionalProfileId = Number(req.query.professionalId);
             const serviceId = Number(req.query.serviceId);
             const dateStr = req.query.date;
+            const tenantId = res.locals.tenantId;
             if (!professionalProfileId || !serviceId || !dateStr) {
                 return res.status(400).json({ message: "Faltan parámetros" });
             }
-            // Fecha LOCAL del negocio
-            const date = new Date(`${dateStr}T00:00:00`);
-            const startOfDay = new Date(date);
-            startOfDay.setHours(0, 0, 0, 0);
-            const endOfDay = new Date(date);
-            endOfDay.setHours(24, 0, 0, 0);
-            const slots = await appointments_service_1.AppointmentService.getAvailability(professionalProfileId, serviceId, startOfDay, endOfDay);
-            res.json(slots);
+            let civil;
+            try {
+                civil = (0, zoned_datetime_1.parseCivilDate)(dateStr);
+            }
+            catch (err) {
+                if (err instanceof zoned_datetime_1.InvalidCivilDateError) {
+                    return res.status(400).json({ message: "Fecha inválida" });
+                }
+                throw err;
+            }
+            const availability = AppointmentsController.dependencies?.availabilityQuery;
+            if (!availability)
+                throw new Error("La consulta de disponibilidad no está configurada.");
+            const slots = await availability.execute({ professionalProfileId, serviceId, civil, tenantId });
+            if (slots === null) {
+                return res.status(404).json({
+                    message: "No se encontró el profesional o servicio solicitado",
+                });
+            }
+            return res.json(slots);
+        }
+        catch (err) {
+            next((0, scheduling_1.mapScheduleErrorToHttp)(err));
+        }
+    }
+    // Endpoints administrativos de Legal Hold y reintentos (D0-12)
+    static async applyLegalHold(req, res, next) {
+        try {
+            const guestId = Number(req.params.guestId);
+            const { reasonCode, reasonText, holdId } = req.body;
+            const useCase = AppointmentsController.getApplyLegalHoldUseCase();
+            const result = await useCase.execute({
+                actorUserId: req.user.id,
+                guestId,
+                reasonCode,
+                reasonText,
+                holdId,
+            });
+            return res.status(201).json(result);
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    static async releaseLegalHold(req, res, next) {
+        try {
+            const guestId = Number(req.params.guestId);
+            const { holdId, reasonCode, reasonText } = req.body;
+            const useCase = AppointmentsController.getReleaseLegalHoldUseCase();
+            await useCase.execute({
+                actorUserId: req.user.id,
+                guestId,
+                holdId,
+                reasonCode,
+                reasonText,
+            });
+            return res.status(200).json({ message: "Retención legal liberada exitosamente" });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    static async retryRetentionJob(req, res, next) {
+        try {
+            const guestId = Number(req.params.guestId);
+            const { reasonCode, reasonText } = req.body;
+            const useCase = AppointmentsController.getRetryRetentionJobUseCase();
+            await useCase.execute({
+                actorUserId: req.user.id,
+                guestId,
+                reasonCode,
+                reasonText,
+            });
+            return res.status(200).json({ message: "Job de retención reactivado exitosamente" });
         }
         catch (err) {
             next(err);

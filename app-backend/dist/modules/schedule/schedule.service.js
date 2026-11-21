@@ -5,8 +5,13 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ScheduleService = void 0;
 // src/modules/schedule/schedule.service.ts
-const prisma_1 = __importDefault(require("../../core/prisma"));
+const prisma_1 = __importDefault(require("../../src/shared/database/prisma"));
+const prisma_active_affiliation_checker_1 = require("../../src/modules/profiles/affiliations/infrastructure/prisma/prisma-active-affiliation-checker");
 const SLOT_MINUTES = 15;
+/// Alcance multi-tenant de la agenda: `Schedule` no guarda `tenantId`, así que la pertenencia del
+/// profesional al tenant solicitado se deriva de su afiliación activa. La agenda es del perfil y
+/// su lectura pública sólo se expone en los tenants donde mantiene una afiliación ACTIVE.
+const activeAffiliationChecker = new prisma_active_affiliation_checker_1.PrismaActiveAffiliationChecker();
 class ScheduleService {
     static validateTimeRules(startMin, endMin) {
         if (startMin >= endMin) {
@@ -87,7 +92,17 @@ class ScheduleService {
             data: { isActive: false },
         });
     }
-    static async findByProfessional(profileId) {
+    /// Lista la agenda de un profesional dentro del tenant seleccionado.
+    ///
+    /// La agenda sólo se expone en tenants donde el profesional mantiene una afiliación activa; en
+    /// caso contrario se trata como no encontrada para no revelar la existencia del perfil.
+    ///
+    /// @returns La lista de bloques horarios activos, o `null` si no pertenece al tenant.
+    static async findByProfessional(profileId, tenantId) {
+        const isAffiliated = await activeAffiliationChecker.hasActiveAffiliation(profileId, tenantId);
+        if (!isAffiliated) {
+            return null;
+        }
         return prisma_1.default.schedule.findMany({
             where: { profileId, isActive: true },
             orderBy: { dayOfWeek: "asc" },

@@ -18,7 +18,8 @@ const runSeeds = async () => {
         await (0, client_seed_1.seedClients)();
     }
     catch (err) {
-        console.error("Error ejecutando seeds:", err);
+        console.error("❌ Error crítico ejecutando seeds:", err);
+        throw err; // Propagar para detener el arranque del servidor
     }
     console.log("✅ Seeds completados");
 };

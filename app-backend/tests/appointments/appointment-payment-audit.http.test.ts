@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import express from "express";
 import request from "supertest";
-import { AppointmentService } from "@/modules/appointments/appointments.service";
 import { JwtAccessTokenService } from "@/modules/identity/infrastructure/jwt-access-token-service";
 import { AppointmentsController } from "@/modules/appointments/appointments.controller";
 import { authMiddleware } from "@/middlewares/auth.middleware";
@@ -16,7 +15,7 @@ describe("Appointment payment audit HTTP contract", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it("returns one bounded transition page and does not expose READ audit events", async () => {
-    const read = vi.spyOn(AppointmentService, "readPaymentAudit").mockResolvedValue({
+    const read = vi.fn().mockResolvedValue({
       events: [{
         id: 51,
         action: "TRANSITION",
@@ -28,6 +27,7 @@ describe("Appointment payment audit HTTP contract", () => {
       }],
       nextCursor: 51,
     });
+    AppointmentsController.injectDependencies({ readAppointmentPaymentAuditUseCase: { execute: read } as never });
 
     const response = await request(app)
       .get("/api/appointments/91/payment-audit?limit=10&cursor=40")
@@ -50,7 +50,8 @@ describe("Appointment payment audit HTTP contract", () => {
   });
 
   it("rejects limits larger than 100 at the HTTP boundary", async () => {
-    const read = vi.spyOn(AppointmentService, "readPaymentAudit");
+    const read = vi.fn();
+    AppointmentsController.injectDependencies({ readAppointmentPaymentAuditUseCase: { execute: read } as never });
     const response = await request(app)
       .get("/api/appointments/91/payment-audit?limit=101")
       .set("Authorization", `Bearer ${tokens.sign({ id: 22, role: "ADMIN" })}`);

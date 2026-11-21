@@ -5,7 +5,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.seedSpecialties = seedSpecialties;
 // src/seed/specialty.seed.ts
-const prisma_1 = __importDefault(require("../core/prisma"));
+const prisma_1 = __importDefault(require("../shared/database/prisma"));
 async function seedSpecialties() {
     const specialties = [
         { name: "Cardiología", description: "Especialidad médica del corazón y el sistema circulatorio" },

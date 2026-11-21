@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.CreateCertificateSchema = exports.SocialLinkParamsSchema = exports.UpdateSocialLinkSchema = exports.CreateSocialLinkSchema = exports.UpdateProfessionalProfileSchema = exports.SocialLinkSchema = exports.GetProfessionalProfileParamsSchema = void 0;
+exports.CreateCertificateSchema = exports.SocialLinkParamsSchema = exports.UpdateSocialLinkSchema = exports.CreateSocialLinkSchema = exports.SetProfessionalTimeZoneSchema = exports.UpdateProfessionalProfileSchema = exports.SocialLinkSchema = exports.GetProfessionalProfileParamsSchema = void 0;
 // src/modules/users/professionalprofile/professionalprofile.dto.ts
 const zod_1 = require("zod");
 exports.GetProfessionalProfileParamsSchema = zod_1.z.object({
@@ -20,7 +20,11 @@ exports.UpdateProfessionalProfileSchema = zod_1.z.object({
     name: zod_1.z.string().min(1).optional(),
     lastName: zod_1.z.string().optional(),
     phone: zod_1.z.string().optional(),
-    description: zod_1.z.string().optional(),
+});
+/// Flujo dedicado de zona horaria (D0-9): solo el titular PROFESSIONAL.
+/// La validez IANA se comprueba en el caso de uso (`isValidTimeZone`); aquí solo se exige presencia.
+exports.SetProfessionalTimeZoneSchema = zod_1.z.object({
+    timeZone: zod_1.z.string().min(1, "La zona horaria es obligatoria"),
 });
 // DTO para las redes sociales
 exports.CreateSocialLinkSchema = zod_1.z.object({

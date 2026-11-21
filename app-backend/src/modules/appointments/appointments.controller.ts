@@ -1,6 +1,5 @@
 // src/modules/appointments/appointments.controller.ts
 import { Request, Response, NextFunction } from "express";
-import { AppointmentService } from "./appointments.service";
 import {
   CreateAppointmentSchema,
   CreateGuestAppointmentSchema,
@@ -14,20 +13,12 @@ import {
   InvalidCivilDateError,
 } from "@/shared/time/zoned-datetime";
 import { mapScheduleErrorToHttp } from "@/modules/scheduling";
-import { ClientProfileLookupPort } from "./application/ports/client-profile-lookup.port";
+import type { AvailabilityQuery } from "@/modules/scheduling";
 import { CreateGuestAppointmentUseCase } from "./application/use-cases/guest/create-guest-appointment.use-case";
 import { ApplyGuestLegalHoldUseCase } from "./application/use-cases/retention/apply-guest-legal-hold.use-case";
 import { ReleaseGuestLegalHoldUseCase } from "./application/use-cases/retention/release-guest-legal-hold.use-case";
 import { RetryGuestRetentionJobUseCase } from "./application/use-cases/retention/retry-guest-retention-job.use-case";
 import { CreateAppointmentUseCase } from "./application/use-cases/create-appointment.use-case";
-import { PrismaClientProfileLookup } from "./infrastructure/prisma/prisma-client-profile-lookup";
-import { PrismaAppointmentUnitOfWork } from "./infrastructure/prisma/prisma-appointment-unit-of-work";
-import { PrismaReservationLock } from "./infrastructure/prisma/prisma-reservation-lock";
-import { PrismaIdempotencyRepository } from "./infrastructure/prisma/prisma-idempotency-repository";
-import { PrismaGuestRetentionRepository } from "./infrastructure/prisma/prisma-guest-retention-repository";
-import { RedisDistributedRateLimiter } from "./infrastructure/rate-limiter/redis-distributed-rate-limiter";
-import { PlatformRetentionAuthorization } from "./infrastructure/auth/platform-retention-authorization";
-import { PrismaAppointmentOutbox } from "./infrastructure/prisma/prisma-appointment-outbox";
 import { RedriveAppointmentOutboxUseCase } from "./application/use-cases/lifecycle/redrive-appointment-outbox.use-case";
 import { z } from "zod";
 import { GetAppointmentHistoryUseCase } from "./application/use-cases/reads/get-appointment-history.use-case";
@@ -35,11 +26,12 @@ import { GetUpcomingAppointmentsUseCase } from "./application/use-cases/reads/ge
 import { ConfirmAppointmentUseCase } from "./application/use-cases/lifecycle/confirm-appointment.use-case";
 import { CancelAppointmentUseCase } from "./application/use-cases/lifecycle/cancel-appointment.use-case";
 import { InvalidAppointmentReadCursorError } from "./application/use-cases/reads/appointment-read-cursor";
+import { UpdateAppointmentPaymentUseCase } from "./application/use-cases/lifecycle/update-appointment-payment.use-case";
+import { ReadAppointmentPaymentAuditUseCase } from "./application/use-cases/reads/read-appointment-payment-audit.use-case";
 
 export interface AppointmentsControllerDependencies {
-  clientProfileLookup: ClientProfileLookupPort;
   createAppointmentUseCase?: CreateAppointmentUseCase;
-  createGuestAppointmentUseCase: CreateGuestAppointmentUseCase;
+  createGuestAppointmentUseCase?: CreateGuestAppointmentUseCase;
   applyGuestLegalHoldUseCase?: ApplyGuestLegalHoldUseCase;
   releaseGuestLegalHoldUseCase?: ReleaseGuestLegalHoldUseCase;
   retryGuestRetentionJobUseCase?: RetryGuestRetentionJobUseCase;
@@ -48,6 +40,9 @@ export interface AppointmentsControllerDependencies {
   redriveAppointmentOutboxUseCase?: RedriveAppointmentOutboxUseCase;
   getAppointmentHistoryUseCase?: GetAppointmentHistoryUseCase;
   getUpcomingAppointmentsUseCase?: GetUpcomingAppointmentsUseCase;
+  availabilityQuery?: AvailabilityQuery;
+  updateAppointmentPaymentUseCase?: UpdateAppointmentPaymentUseCase;
+  readAppointmentPaymentAuditUseCase?: ReadAppointmentPaymentAuditUseCase;
 }
 
 export class AppointmentsController {
@@ -58,91 +53,33 @@ export class AppointmentsController {
   }
 
   private static getCreateGuestUseCase(): CreateGuestAppointmentUseCase {
-    if (!this.dependencies?.createGuestAppointmentUseCase) {
-      this.dependencies = {
-        ...this.dependencies,
-        clientProfileLookup:
-          this.dependencies?.clientProfileLookup ?? new PrismaClientProfileLookup(),
-        createGuestAppointmentUseCase: AppointmentsController.createDefaultGuestUseCase(),
-      };
-    }
-    return this.dependencies.createGuestAppointmentUseCase;
+    const useCase = this.dependencies?.createGuestAppointmentUseCase;
+    if (!useCase) throw new Error("La reserva guest no está configurada.");
+    return useCase;
   }
 
   private static getCreateAppointmentUseCase(): CreateAppointmentUseCase {
-    if (!this.dependencies?.createAppointmentUseCase) {
-      this.dependencies = {
-        ...this.dependencies,
-        clientProfileLookup: this.dependencies?.clientProfileLookup ?? new PrismaClientProfileLookup(),
-        createGuestAppointmentUseCase: this.dependencies?.createGuestAppointmentUseCase ?? AppointmentsController.createDefaultGuestUseCase(),
-        createAppointmentUseCase: AppointmentsController.createDefaultAppointmentUseCase(),
-      };
-    }
-    return this.dependencies!.createAppointmentUseCase!;
+    const useCase = this.dependencies?.createAppointmentUseCase;
+    if (!useCase) throw new Error("La reserva autenticada no está configurada.");
+    return useCase;
   }
 
   private static getApplyLegalHoldUseCase(): ApplyGuestLegalHoldUseCase {
-    if (!this.dependencies?.applyGuestLegalHoldUseCase) {
-      const retentionRepo = new PrismaGuestRetentionRepository();
-      const auth = new PlatformRetentionAuthorization();
-      return new ApplyGuestLegalHoldUseCase(retentionRepo, auth);
-    }
-    return this.dependencies.applyGuestLegalHoldUseCase;
+    const useCase = this.dependencies?.applyGuestLegalHoldUseCase;
+    if (!useCase) throw new Error("La aplicación de legal hold no está configurada en el composition root.");
+    return useCase;
   }
 
   private static getReleaseLegalHoldUseCase(): ReleaseGuestLegalHoldUseCase {
-    if (!this.dependencies?.releaseGuestLegalHoldUseCase) {
-      const retentionRepo = new PrismaGuestRetentionRepository();
-      const auth = new PlatformRetentionAuthorization();
-      return new ReleaseGuestLegalHoldUseCase(retentionRepo, auth);
-    }
-    return this.dependencies.releaseGuestLegalHoldUseCase;
+    const useCase = this.dependencies?.releaseGuestLegalHoldUseCase;
+    if (!useCase) throw new Error("La liberación de legal hold no está configurada en el composition root.");
+    return useCase;
   }
 
   private static getRetryRetentionJobUseCase(): RetryGuestRetentionJobUseCase {
-    if (!this.dependencies?.retryGuestRetentionJobUseCase) {
-      const retentionRepo = new PrismaGuestRetentionRepository();
-      const auth = new PlatformRetentionAuthorization();
-      return new RetryGuestRetentionJobUseCase(retentionRepo, auth);
-    }
-    return this.dependencies.retryGuestRetentionJobUseCase;
-  }
-
-  private static createDefaultGuestUseCase(): CreateGuestAppointmentUseCase {
-    const rateLimiter = new RedisDistributedRateLimiter();
-    const idempotencyRepo = new PrismaIdempotencyRepository();
-    const guestRetentionRepo = new PrismaGuestRetentionRepository();
-
-    return new CreateGuestAppointmentUseCase(
-      rateLimiter,
-      idempotencyRepo,
-      guestRetentionRepo,
-      {
-        book: async (tenantId, data, tx) => {
-          return AppointmentService.createGuestBooking(
-            data.professionalProfileId,
-            data,
-            tenantId,
-            tx,
-          );
-        },
-      },
-      new PrismaAppointmentUnitOfWork(),
-      new PrismaReservationLock(),
-      new PrismaAppointmentOutbox(),
-    );
-  }
-
-  private static createDefaultAppointmentUseCase(): CreateAppointmentUseCase {
-    // Production wiring normally injects the use case. Kept as a safe composition fallback for
-    // isolated controller consumers; it still uses the canonical UoW and lock adapters.
-    return new CreateAppointmentUseCase(
-      new PrismaClientProfileLookup(),
-      new PrismaAppointmentUnitOfWork(),
-      new PrismaReservationLock(),
-      { book: ({ clientProfileId, tenantId, data, tx }) => AppointmentService.createInTransaction(clientProfileId, data, tenantId, tx) },
-      new PrismaAppointmentOutbox(),
-    );
+    const useCase = this.dependencies?.retryGuestRetentionJobUseCase;
+    if (!useCase) throw new Error("El reintento de retención no está configurado en el composition root.");
+    return useCase;
   }
 
   // Crear una cita autenticada (cliente)
@@ -238,10 +175,8 @@ export class AppointmentsController {
 
       // 4️⃣ Llamar al service
       const updated = status === "CONFIRMED"
-        ? await (this.dependencies?.confirmAppointmentUseCase?.execute({ professionalUserId: req.user.id, appointmentId })
-          ?? AppointmentService.updateStatusByProfessional(req.user.id, appointmentId, status))
-        : await (this.dependencies?.cancelAppointmentUseCase?.execute({ actor: "PROFESSIONAL", userId: req.user.id, appointmentId })
-          ?? AppointmentService.updateStatusByProfessional(req.user.id, appointmentId, status));
+        ? await AppointmentsController.requireConfirmAppointmentUseCase().execute({ professionalUserId: req.user.id, appointmentId })
+        : await AppointmentsController.requireCancelAppointmentUseCase().execute({ actor: "PROFESSIONAL", userId: req.user.id, appointmentId });
 
       res.json(updated);
     } catch (err) {
@@ -257,12 +192,23 @@ export class AppointmentsController {
       if (!Number.isSafeInteger(appointmentId) || appointmentId <= 0) {
         throw new Error("ID de cita inválido");
       }
-      const updated = await (this.dependencies?.cancelAppointmentUseCase?.execute({ actor: "CLIENT", userId: req.user.id, appointmentId })
-        ?? AppointmentService.cancelByClient(req.user.id, appointmentId));
+      const updated = await AppointmentsController.requireCancelAppointmentUseCase().execute({ actor: "CLIENT", userId: req.user.id, appointmentId });
       return res.json(updated);
     } catch (error) {
       next(error);
     }
+  }
+
+  private static requireConfirmAppointmentUseCase(): ConfirmAppointmentUseCase {
+    const useCase = this.dependencies?.confirmAppointmentUseCase;
+    if (!useCase) throw new Error("La confirmación de citas no está configurada.");
+    return useCase;
+  }
+
+  private static requireCancelAppointmentUseCase(): CancelAppointmentUseCase {
+    const useCase = this.dependencies?.cancelAppointmentUseCase;
+    if (!useCase) throw new Error("La cancelación de citas no está configurada.");
+    return useCase;
   }
 
   static async redriveOutboxEvent(req: Request, res: Response, next: NextFunction) {
@@ -302,7 +248,9 @@ export class AppointmentsController {
       const appointmentId = Number(req.params.id);
       if (!Number.isSafeInteger(appointmentId) || appointmentId <= 0) throw new Error("ID de cita inválido");
       const input = UpdateAppointmentPaymentSchema.parse(req.body);
-      return res.json(await AppointmentService.updatePaymentByProfessional(req.user.id, appointmentId, input));
+      const useCase = AppointmentsController.dependencies?.updateAppointmentPaymentUseCase;
+      if (!useCase) throw new Error("La actualización de pago no está configurada.");
+      return res.json(await useCase.execute({ userId: req.user.id, appointmentId, ...input }));
     } catch (error) { next(error); }
   }
 
@@ -312,7 +260,9 @@ export class AppointmentsController {
       const appointmentId = Number(req.params.id);
       if (!Number.isSafeInteger(appointmentId) || appointmentId <= 0) throw new Error("ID de cita inválido");
       const pagination = ReadAppointmentPaymentAuditQuerySchema.parse(req.query);
-      return res.json(await AppointmentService.readPaymentAudit(req.user.id, appointmentId, pagination));
+      const useCase = AppointmentsController.dependencies?.readAppointmentPaymentAuditUseCase;
+      if (!useCase) throw new Error("La auditoría de pago no está configurada.");
+      return res.json(await useCase.execute(req.user.id, appointmentId, pagination));
     } catch (error) { next(error); }
   }
 
@@ -394,12 +344,9 @@ export class AppointmentsController {
         throw err;
       }
 
-      const slots = await AppointmentService.getAvailability(
-        professionalProfileId,
-        serviceId,
-        civil,
-        tenantId,
-      );
+      const availability = AppointmentsController.dependencies?.availabilityQuery;
+      if (!availability) throw new Error("La consulta de disponibilidad no está configurada.");
+      const slots = await availability.execute({ professionalProfileId, serviceId, civil, tenantId });
 
       if (slots === null) {
         return res.status(404).json({

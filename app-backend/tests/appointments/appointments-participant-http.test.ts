@@ -29,7 +29,7 @@ describe("Participante, Idempotencia y Retención Guest — Controller & HTTP Co
   let inMemoryIdempotencyDb: Map<string, CommittedIdempotencyRecord>;
   let activeHolds: Set<string>;
   let rateLimiter: RedisDistributedRateLimiter;
-  let authenticatedBookingSpy: ReturnType<typeof vi.fn>;
+  let authenticatedBookingSpy: ReturnType<typeof vi.fn<(input: any) => Promise<any>>>;
 
   function generateValidKey(): string {
     return crypto.randomBytes(32).toString("base64url");
@@ -192,7 +192,8 @@ describe("Participante, Idempotencia y Retención Guest — Controller & HTTP Co
       startMin: data.startMin,
       endMin: data.startMin + 30,
       status: "PENDING",
-      service: { id: data.serviceId, name: "S", description: "D", durationMin: 30, price: "100.00" },
+      snapshotStatus: "VERIFIED",
+      service: { id: data.serviceId, name: "S", description: "D", durationMin: 30, price: "100.00", currency: "MXN", valueSource: "HISTORICAL_SNAPSHOT" },
       professional: { id: data.professionalProfileId, name: "P", user: { id: 1, email: "p@t.com" } },
     }));
     const createAppointmentUseCase = new CreateAppointmentUseCase(
@@ -215,12 +216,15 @@ describe("Participante, Idempotencia y Retención Guest — Controller & HTTP Co
             startMin: data.startMin,
             endMin: data.startMin + 30,
             status: "PENDING",
+            snapshotStatus: "VERIFIED",
             service: {
               id: data.serviceId,
               name: "Consulta",
               description: "Desc",
               durationMin: 30,
               price: "300.00",
+              currency: "MXN",
+              valueSource: "HISTORICAL_SNAPSHOT",
             },
             professional: {
               id: data.professionalProfileId,
@@ -251,7 +255,6 @@ describe("Participante, Idempotencia y Retención Guest — Controller & HTTP Co
     );
 
     AppointmentsController.injectDependencies({
-      clientProfileLookup: mockClientLookup,
       createAppointmentUseCase,
       createGuestAppointmentUseCase: createGuestUseCase,
       applyGuestLegalHoldUseCase: applyHoldUseCase,

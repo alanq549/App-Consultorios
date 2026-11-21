@@ -1,37 +1,46 @@
 "use strict";
+var __importDefault = (this && this.__importDefault) || function (mod) {
+    return (mod && mod.__esModule) ? mod : { "default": mod };
+};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ProfessionalProfileController = void 0;
+const node_fs_1 = __importDefault(require("node:fs"));
 const professionalprofile_service_1 = require("./professionalprofile.service");
 const professionalprofile_dto_1 = require("./professionalprofile.dto");
+const prisma_professional_profile_repository_1 = require("../../../src/modules/profiles/infrastructure/prisma/prisma-professional-profile-repository");
+const get_public_professional_profile_use_case_1 = require("../../../src/modules/profiles/application/use-cases/get-public-professional-profile.use-case");
+const list_public_professional_profiles_use_case_1 = require("../../../src/modules/profiles/application/use-cases/list-public-professional-profiles.use-case");
+const get_certificate_file_use_case_1 = require("../../../src/modules/profiles/application/use-cases/get-certificate-file.use-case");
+const profile_error_mapper_1 = require("../../../src/modules/profiles/http/profile-error-mapper");
+const upload_1 = require("../../../src/core/storage/upload");
+const professionalProfileRepo = new prisma_professional_profile_repository_1.PrismaProfessionalProfileRepository();
+const getPublicProfessionalProfileUseCase = new get_public_professional_profile_use_case_1.GetPublicProfessionalProfileUseCase(professionalProfileRepo);
+const listPublicProfessionalProfilesUseCase = new list_public_professional_profiles_use_case_1.ListPublicProfessionalProfilesUseCase(professionalProfileRepo);
+const getCertificateFileUseCase = new get_certificate_file_use_case_1.GetCertificateFileUseCase();
 class ProfessionalProfileController {
     // obtener perfil profesional público por ID
     static async getPublic(req, res, next) {
         try {
             const { id } = professionalprofile_dto_1.GetProfessionalProfileParamsSchema.parse(req.params);
-            const profile = await professionalprofile_service_1.ProfessionalProfileService.getPublicById(Number(id));
+            const profile = await getPublicProfessionalProfileUseCase.execute(Number(id), res.locals.tenantId);
             if (!profile) {
                 return res.status(404).json({
                     message: "Perfil profesional no encontrado",
                 });
             }
-            if (profile.verificationStatus !== "APPROVED") {
-                return res.status(403).json({
-                    message: "Perfil profesional no aprobado",
-                });
-            }
-            res.json(profile);
+            return res.json(profile);
         }
         catch (err) {
-            next(err);
+            next((0, profile_error_mapper_1.mapProfileErrorToHttp)(err));
         }
     }
     static async getAllPublic(req, res, next) {
         try {
-            const profiles = await professionalprofile_service_1.ProfessionalProfileService.getAllPublic();
-            res.json(profiles);
+            const profiles = await listPublicProfessionalProfilesUseCase.execute(res.locals.tenantId);
+            return res.json(profiles);
         }
         catch (err) {
-            next(err);
+            next((0, profile_error_mapper_1.mapProfileErrorToHttp)(err));
         }
     }
     // Crear socialLinks
@@ -43,6 +52,17 @@ class ProfessionalProfileController {
         }
         catch (err) {
             next(err);
+        }
+    }
+    // Fijar/cambiar la zona horaria del titular (flujo dedicado D0-9)
+    static async setTimeZone(req, res, next) {
+        try {
+            const data = professionalprofile_dto_1.SetProfessionalTimeZoneSchema.parse(req.body);
+            const result = await professionalprofile_service_1.ProfessionalProfileService.setTimeZone(req.user.id, data);
+            return res.json(result);
+        }
+        catch (err) {
+            next((0, profile_error_mapper_1.mapProfileErrorToHttp)(err));
         }
     }
     // Actualizar socialLinks
@@ -69,17 +89,90 @@ class ProfessionalProfileController {
         }
     }
     // Subir certificado (autenticado y con rol profesional)
-    static async uploadCertificate(req, res) {
-        const file = req.file;
-        if (!file) {
-            return res.status(400).json({ message: "Archivo requerido" });
+    static async uploadCertificate(req, res, next) {
+        try {
+            const file = req.file;
+            if (!file) {
+                return res.status(400).json({ message: "Archivo requerido" });
+            }
+            const allowedCertificateMimes = [
+                "image/png",
+                "image/jpeg",
+                "image/jpg",
+                "image/webp",
+                "application/pdf",
+            ];
+            if (file.path) {
+                try {
+                    const detectedMime = await (0, upload_1.validateUploadedFileContent)(file.path, allowedCertificateMimes);
+                    if ((0, upload_1.normalizeMimeType)(detectedMime) !== (0, upload_1.normalizeMimeType)(file.mimetype)) {
+                        throw new upload_1.MimeTypeMismatchError();
+                    }
+                }
+                catch (err) {
+                    if (node_fs_1.default.existsSync(file.path)) {
+                        try {
+                            await node_fs_1.default.promises.unlink(file.path);
+                        }
+                        catch (unlinkErr) {
+                            console.error("Fallo observable al limpiar archivo de certificado tras error de validación de contenido:", {
+                                path: file.path,
+                                error: unlinkErr,
+                            });
+                        }
+                    }
+                    if (err instanceof upload_1.InvalidFileContentError ||
+                        err instanceof upload_1.MimeTypeMismatchError) {
+                        return res.status(400).json({ message: err.message });
+                    }
+                    console.error("Error operativo al validar archivo de certificado:", err);
+                    return next(err);
+                }
+            }
+            let data;
+            try {
+                data = professionalprofile_dto_1.CreateCertificateSchema.parse(req.body);
+            }
+            catch (parseErr) {
+                if (file.path && node_fs_1.default.existsSync(file.path)) {
+                    try {
+                        await node_fs_1.default.promises.unlink(file.path);
+                    }
+                    catch (unlinkErr) {
+                        console.error("Fallo observable al limpiar archivo de certificado tras error de validación de datos:", {
+                            path: file.path,
+                            error: unlinkErr,
+                        });
+                    }
+                }
+                throw parseErr;
+            }
+            let certificate;
+            try {
+                certificate = await professionalprofile_service_1.ProfessionalProfileService.createCertificate(req.user.id, {
+                    ...data,
+                    fileUrl: `/certificates/${file.filename}`,
+                });
+            }
+            catch (persistErr) {
+                if (file.path && node_fs_1.default.existsSync(file.path)) {
+                    try {
+                        await node_fs_1.default.promises.unlink(file.path);
+                    }
+                    catch (unlinkErr) {
+                        console.error("Fallo observable al limpiar archivo de certificado tras error de persistencia:", {
+                            path: file.path,
+                            error: unlinkErr,
+                        });
+                    }
+                }
+                throw persistErr;
+            }
+            res.json(certificate);
         }
-        const data = professionalprofile_dto_1.CreateCertificateSchema.parse(req.body);
-        const certificate = await professionalprofile_service_1.ProfessionalProfileService.createCertificate(req.user.id, {
-            ...data,
-            fileUrl: `/certificates/${file.filename}`,
-        });
-        res.json(certificate);
+        catch (err) {
+            next((0, profile_error_mapper_1.mapProfileErrorToHttp)(err));
+        }
     }
     // Eliminar certificado:
     static async deleteCertificate(req, res, next) {
@@ -89,7 +182,18 @@ class ProfessionalProfileController {
             res.json(result);
         }
         catch (err) {
-            next(err);
+            next((0, profile_error_mapper_1.mapProfileErrorToHttp)(err));
+        }
+    }
+    // Descargar certificado de forma autenticada y verificando propiedad (Fase 4 D6)
+    static async downloadCertificate(req, res, next) {
+        try {
+            const { id } = professionalprofile_dto_1.SocialLinkParamsSchema.parse(req.params);
+            const { filePath, fileName } = await getCertificateFileUseCase.execute(req.user.id, Number(id));
+            res.download(filePath, fileName);
+        }
+        catch (err) {
+            next((0, profile_error_mapper_1.mapProfileErrorToHttp)(err));
         }
     }
 }

@@ -3,95 +3,84 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.runGuestRetentionJob = runGuestRetentionJob;
 // src/modules/appointments/appointment.worker.ts
-const prisma_1 = __importDefault(require("../../core/prisma"));
 const node_cron_1 = __importDefault(require("node-cron"));
-const notifications_service_1 = require("../notifications/notifications.service");
-/* import { Queue, Worker } from "bullmq";
-import IORedis from "ioredis";
-
-// Creamos la conexión con la URL de Upstash
-const connection = new IORedis(process.env.REDIS_URL!, {
-  maxRetriesPerRequest: null, // 🔹 obligatorio para BullMQ
-  enableReadyCheck: true,     // 🔹 recomendable con Upstash
-}) as any;
-
-// Cola de appointments
-export const appointmentQueue = new Queue("appointments", { connection });
-
-// Worker que procesa los jobs
-new Worker(
-  "appointments",
-  async (job) => {
-    if (job.name.startsWith("cancel")) {
-      await prisma.appointment.update({
-        where: { id: job.data.id },
-        data: { status: "CANCELLED" },
-      });
-      console.log(`[Worker] Cita cancelada: ${job.data.id}`);
-    }
-    if (job.name.startsWith("complete")) {
-      await prisma.appointment.update({
-        where: { id: job.data.id },
-        data: { status: "COMPLETED" },
-      });
-      console.log(`[Worker] Cita completada: ${job.data.id}`);
-    }
-  },
-  { connection }
-);
-
-console.log("🟢 Worker de citas iniciado, escuchando jobs...");
- */
-function buildUTCDate(baseDate, minutes) {
-    const utc = Date.UTC(baseDate.getUTCFullYear(), baseDate.getUTCMonth(), baseDate.getUTCDate(), 0, minutes, 0, 0);
-    return new Date(utc);
+const app_wiring_1 = require("../../src/app.wiring");
+const prisma_appointment_outbox_dispatcher_1 = require("./infrastructure/prisma/prisma-appointment-outbox-dispatcher");
+let outboxSchemaUnavailable = false;
+function isMissingOutboxTable(error) {
+    if (!error || typeof error !== "object")
+        return false;
+    const value = error;
+    return ((value.code === "P2010" && value.meta?.code === "42P01" && String(value.meta.message).includes('"AppointmentOutboxEvent"')) ||
+        (value.code === "P2021" && value.meta?.modelName === "AppointmentOutboxEvent"));
 }
-// Cron job para revisar citas cada minuto
-node_cron_1.default.schedule("* * * * *", async () => {
-    const now = Date.now();
-    let changes = 0;
-    const appointments = await prisma_1.default.appointment.findMany({
-        where: {
-            status: { in: ["PENDING", "CONFIRMED"] },
-        },
-        include: {
-            clientProfile: true,
-            professional: true,
-        },
-    });
-    for (const appointment of appointments) {
-        const startDateTime = buildUTCDate(appointment.date, appointment.startMin);
-        const endDateTime = buildUTCDate(appointment.date, appointment.endMin);
-        const start = startDateTime.getTime();
-        const end = endDateTime.getTime();
-        // 🔴 cancelar si nunca se confirmó
-        if (appointment.status === "PENDING" && start <= now) {
-            await prisma_1.default.appointment.update({
-                where: { id: appointment.id },
-                data: { status: "CANCELLED" },
-            });
-            if (appointment.clientProfile) {
-                await notifications_service_1.NotificationService.notifyAppointmentCancelled(appointment.clientProfile.userId, appointment.professional.userId, appointment.id, "SYSTEM");
-            }
-            console.log(`🔴 Cita #${appointment.id} cancelada`, startDateTime.toISOString());
-            changes++;
-            continue;
+function reportOutboxSchemaError(error, job) {
+    if (isMissingOutboxTable(error)) {
+        if (!outboxSchemaUnavailable) {
+            console.error(`[Worker] ${job} pausado: falta AppointmentOutboxEvent. Aplica las migraciones de Prisma con "npx prisma migrate deploy" antes de procesar citas.`);
         }
-        // 🟢 completar si terminó
-        if (appointment.status === "CONFIRMED" && end <= now) {
-            await prisma_1.default.appointment.update({
-                where: { id: appointment.id },
-                data: { status: "COMPLETED" },
-            });
-            if (appointment.clientProfile) {
-                await notifications_service_1.NotificationService.notifyAppointmentCompleted(appointment.clientProfile.userId, appointment.professional.userId, appointment.id);
-            }
-            console.log(`🟢 Cita #${appointment.id} completada`, endDateTime.toISOString());
-            changes++;
+        outboxSchemaUnavailable = true;
+        return;
+    }
+    console.error(`❌ Error en ${job}:`, error);
+}
+// Cron job para revisar citas cada minuto.
+// Es un orquestador de alcance global: procesa las citas de todos los tenants sin asumir un
+// tenant por defecto. Las transiciones y escrituras viven en adaptadores/casos de uso.
+node_cron_1.default.schedule("* * * * * *", async () => {
+    if (outboxSchemaUnavailable)
+        return;
+    try {
+        const outboxEvents = await app_wiring_1.appointmentsContainer.processAppointmentOutboxBatch(50);
+        if (outboxEvents > 0) {
+            console.log(`[Worker] Eventos outbox de citas procesados: ${outboxEvents}`);
         }
     }
-    if (changes > 0) {
-        console.log(`✅ ${changes} citas procesadas`);
+    catch (error) {
+        reportOutboxSchemaError(error, "outbox de citas");
+    }
+});
+node_cron_1.default.schedule("* * * * *", async () => {
+    if (outboxSchemaUnavailable)
+        return;
+    try {
+        const changes = await app_wiring_1.appointmentsContainer.completeAppointmentUseCase.execute();
+        if (changes > 0)
+            console.log(`✅ ${changes} citas procesadas`);
+    }
+    catch (error) {
+        reportOutboxSchemaError(error, "ciclo de vida de citas");
+    }
+});
+// Función ejecutable para procesamiento de retención guest por lotes (D0-12)
+async function runGuestRetentionJob(batchSize = 50, leaseDurationMinutes = 5) {
+    return app_wiring_1.appointmentsContainer.processGuestRetentionBatchUseCase.execute({
+        batchSize,
+        leaseDurationMinutes,
+    });
+}
+// Cron job para retención y anonimización de datos de invitados (D0-12)
+// Se ejecuta periódicamente cada 5 minutos procesando lotes de invitados elegibles y renovando leases
+node_cron_1.default.schedule("*/5 * * * *", async () => {
+    if (!outboxSchemaUnavailable) {
+        try {
+            const purgedOutbox = await (0, prisma_appointment_outbox_dispatcher_1.purgeAppointmentOutboxBatch)();
+            if (purgedOutbox > 0)
+                console.log(`[Worker] Eventos outbox retenidos purgados: ${purgedOutbox}`);
+        }
+        catch (error) {
+            reportOutboxSchemaError(error, "purga de outbox");
+        }
+    }
+    try {
+        const result = await runGuestRetentionJob(50, 5);
+        if (result.processedCount > 0) {
+            console.log(`[Worker] Retención procesada: ${result.anonymizedCount} anonimizados, ${result.skippedCount} omitidos/hold, ${result.failedCount} fallidos`);
+        }
+    }
+    catch (error) {
+        console.error("❌ Error en job de retención de invitados:", error);
     }
 });

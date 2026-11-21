@@ -10,7 +10,7 @@
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import prisma from "@/shared/database/prisma";
-import { processAppointmentLifecycle } from "@/modules/appointments/appointment-lifecycle";
+import { processAppointmentLifecycle } from "@/modules/appointments/infrastructure/prisma/prisma-appointment-lifecycle-processor";
 
 const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 

@@ -19,13 +19,13 @@ import request from "supertest";
 import prisma from "@/shared/database/prisma";
 import app from "@/app";
 import { AppError } from "@/shared/errors/AppError";
-import { AppointmentService } from "@/modules/appointments/appointments.service";
+import { PrismaAppointmentBookingAdapter } from "@/modules/appointments/infrastructure/prisma/prisma-appointment-booking-adapter";
 import { isAppointmentOverlapViolation } from "@/modules/appointments/appointment-overlap-error";
 import { PrismaCatalogReader } from "@/modules/catalog/infrastructure/prisma/prisma-catalog-reader";
-import { GetAvailabilityUseCase, ValidateBookableSlotUseCase } from "@/modules/scheduling";
+import { ValidateBookableSlotUseCase } from "@/modules/scheduling";
 import { PrismaActiveAppointmentReader } from "@/modules/scheduling/infrastructure/prisma/prisma-active-appointment-reader";
-import { PrismaProfessionalTimeZoneReader } from "@/modules/scheduling/infrastructure/prisma/prisma-professional-time-zone-reader";
 import { PrismaScheduleReader } from "@/modules/scheduling/infrastructure/prisma/prisma-schedule-reader";
+import { cleanupAppointmentsForProfessional, createAppointmentBookingUseCases } from "../support/appointment-booking-use-cases";
 
 const SUITE_TIMEOUT_MS = 30_000;
 const MS_PER_DAY = 86_400_000;
@@ -48,6 +48,9 @@ describe("Concurrencia de reserva — constraint EXCLUDE por profesional (Misió
   let serviceA: number;
   let serviceB: number;
   let clientProfileId: number;
+  let clientUserId: number;
+  let bookingAdapter: PrismaAppointmentBookingAdapter;
+  let bookings: ReturnType<typeof createAppointmentBookingUseCases>;
 
   const userIds: number[] = [];
   const affiliationIds: number[] = [];
@@ -86,10 +89,10 @@ describe("Concurrencia de reserva — constraint EXCLUDE por profesional (Misió
 
   /// Reserva registrada (cliente) en la oferta y fecha indicadas.
   function bookAsClient(serviceId: number, date: string, startMin: number) {
-    return AppointmentService.create(
-      clientProfileId,
-      { professionalProfileId, serviceId, date, startMin },
+    return bookings.authenticated(
+      clientUserId,
       tenantId,
+      { professionalProfileId, serviceId, date, startMin },
     );
   }
 
@@ -102,18 +105,14 @@ describe("Concurrencia de reserva — constraint EXCLUDE por profesional (Misió
   ) {
     const guestEmail = `overlap-${label}-${suffix}@test.invalid`;
     guestEmails.push(guestEmail);
-    return AppointmentService.createGuest(
+    return bookings.guest(tenantId, `overlap-${label}-${suffix}`, {
       professionalProfileId,
-      {
-        professionalProfileId,
-        serviceId,
-        date,
-        startMin,
-        guestName: `Invitado ${label}`,
-        guestEmail,
-      },
-      tenantId,
-    );
+      serviceId,
+      date,
+      startMin,
+      guestName: `Invitado ${label}`,
+      guestEmail,
+    });
   }
 
   /// Cuenta las citas activas (no canceladas) del profesional en un inicio y fecha dados. El filtro
@@ -136,14 +135,8 @@ describe("Concurrencia de reserva — constraint EXCLUDE por profesional (Misió
     const catalogReader = new PrismaCatalogReader();
     const schedules = new PrismaScheduleReader();
     const appointments = new PrismaActiveAppointmentReader();
-    AppointmentService.injectDependencies({
+    bookingAdapter = new PrismaAppointmentBookingAdapter({
       catalogReader,
-      availability: new GetAvailabilityUseCase({
-        catalogReader,
-        timeZones: new PrismaProfessionalTimeZoneReader(),
-        schedules,
-        appointments,
-      }),
       bookableSlotValidator: new ValidateBookableSlotUseCase(schedules, appointments),
     });
 
@@ -242,6 +235,7 @@ describe("Concurrencia de reserva — constraint EXCLUDE por profesional (Misió
       select: { id: true },
     });
     userIds.push(clientUser.id);
+    clientUserId = clientUser.id;
 
     clientProfileId = (
       await prisma.clientProfile.create({
@@ -249,12 +243,12 @@ describe("Concurrencia de reserva — constraint EXCLUDE por profesional (Misió
         select: { id: true },
       })
     ).id;
+    bookings = createAppointmentBookingUseCases(bookingAdapter);
   }, SUITE_TIMEOUT_MS);
 
   afterAll(async () => {
-    await prisma.appointment
-      .deleteMany({ where: { professionalProfileId } })
-      .catch(() => {});
+    await cleanupAppointmentsForProfessional(prisma, professionalProfileId).catch(() => {});
+    await bookings?.cleanupGuestIdempotency(tenantId).catch(() => {});
     if (guestEmails.length > 0) {
       await prisma.guestClient.deleteMany({ where: { email: { in: guestEmails } } }).catch(() => {});
     }

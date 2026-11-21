@@ -1,7 +1,25 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.AdminController = void 0;
-const professionalprofile_service_1 = require("../../modules/users/professionalprofile/professionalprofile.service");
+const notifications_service_1 = require("../../src/modules/notifications/notifications.service");
+const prisma_professional_profile_repository_1 = require("../../src/modules/profiles/infrastructure/prisma/prisma-professional-profile-repository");
+const prisma_catalog_specialty_checker_1 = require("../../src/modules/profiles/infrastructure/prisma/prisma-catalog-specialty-checker");
+const review_professional_profile_use_case_1 = require("../../src/modules/profiles/application/use-cases/review-professional-profile.use-case");
+const set_professional_status_use_case_1 = require("../../src/modules/profiles/application/use-cases/set-professional-status.use-case");
+const get_pending_profiles_use_case_1 = require("../../src/modules/profiles/application/use-cases/get-pending-profiles.use-case");
+const get_all_profiles_use_case_1 = require("../../src/modules/profiles/application/use-cases/get-all-profiles.use-case");
+const profile_errors_1 = require("../../src/modules/profiles/domain/profile-errors");
+const professionalProfileRepo = new prisma_professional_profile_repository_1.PrismaProfessionalProfileRepository();
+const specialtyChecker = new prisma_catalog_specialty_checker_1.PrismaCatalogSpecialtyChecker();
+const notificationAdapter = {
+    notifyProfileApproved: (userId) => notifications_service_1.NotificationService.notifyProfileApproved(userId),
+    notifyProfileRejected: (userId) => notifications_service_1.NotificationService.notifyProfileRejected(userId),
+    notifyProfileSuspended: (userId) => notifications_service_1.NotificationService.notifyProfileSuspended(userId),
+};
+const reviewProfessionalProfileUseCase = new review_professional_profile_use_case_1.ReviewProfessionalProfileUseCase(professionalProfileRepo, specialtyChecker, notificationAdapter);
+const setProfessionalStatusUseCase = new set_professional_status_use_case_1.SetProfessionalStatusUseCase(professionalProfileRepo, specialtyChecker, notificationAdapter);
+const getPendingProfilesUseCase = new get_pending_profiles_use_case_1.GetPendingProfilesUseCase(professionalProfileRepo);
+const getAllProfilesUseCase = new get_all_profiles_use_case_1.GetAllProfilesUseCase(professionalProfileRepo);
 class AdminController {
     static async reviewProfessionalProfile(req, res) {
         try {
@@ -12,14 +30,28 @@ class AdminController {
                     message: "Status inválido",
                 });
             }
-            const result = await professionalprofile_service_1.ProfessionalProfileService.reviewProfile(profileId, status);
-            res.json({
+            const result = await reviewProfessionalProfileUseCase.execute({
+                profileId,
+                status,
+            });
+            return res.json({
                 message: "Perfil revisado correctamente",
                 profile: result,
             });
         }
         catch (error) {
-            res.status(500).json({
+            if (error instanceof profile_errors_1.InvalidProfileStatusTransitionError ||
+                error instanceof profile_errors_1.ProfileMissingSpecialtyError) {
+                return res.status(400).json({
+                    message: error.message,
+                });
+            }
+            if (error instanceof profile_errors_1.ProfileNotFoundError) {
+                return res.status(404).json({
+                    message: error.message,
+                });
+            }
+            return res.status(500).json({
                 message: "Error al revisar perfil",
                 error: error instanceof Error ? error.message : error,
             });
@@ -27,11 +59,11 @@ class AdminController {
     }
     static async getPendingProfiles(req, res) {
         try {
-            const profiles = await professionalprofile_service_1.ProfessionalProfileService.getPendingProfiles();
-            res.json(profiles);
+            const profiles = await getPendingProfilesUseCase.execute();
+            return res.json(profiles);
         }
         catch (error) {
-            res.status(500).json({
+            return res.status(500).json({
                 message: "Error al obtener perfiles pendientes",
                 error: error instanceof Error ? error.message : error,
             });
@@ -39,11 +71,11 @@ class AdminController {
     }
     static async getAllProfiles(req, res) {
         try {
-            const profiles = await professionalprofile_service_1.ProfessionalProfileService.getAllProfiles();
-            res.json(profiles);
+            const profiles = await getAllProfilesUseCase.execute();
+            return res.json(profiles);
         }
         catch (error) {
-            res.status(500).json({
+            return res.status(500).json({
                 message: "Error al obtener perfiles",
                 error: error instanceof Error ? error.message : error,
             });
@@ -58,14 +90,28 @@ class AdminController {
                     message: "Status inválido",
                 });
             }
-            const result = await professionalprofile_service_1.ProfessionalProfileService.setProfileStatus(profileId, status);
-            res.json({
+            const result = await setProfessionalStatusUseCase.execute({
+                profileId,
+                status,
+            });
+            return res.json({
                 message: "Estado del perfil actualizado correctamente",
                 profile: result,
             });
         }
         catch (error) {
-            res.status(500).json({
+            if (error instanceof profile_errors_1.InvalidProfileStatusTransitionError ||
+                error instanceof profile_errors_1.ProfileMissingSpecialtyError) {
+                return res.status(400).json({
+                    message: error.message,
+                });
+            }
+            if (error instanceof profile_errors_1.ProfileNotFoundError) {
+                return res.status(404).json({
+                    message: error.message,
+                });
+            }
+            return res.status(500).json({
                 message: "Error al actualizar estado del perfil",
                 error: error instanceof Error ? error.message : error,
             });

@@ -110,6 +110,7 @@ describe("Reseñas multi-tenant — listado público y lecturas por propiedad", 
         startMin,
         endMin: startMin + 30,
         status: "COMPLETED",
+        notes: "Nota clínica privada confidencial",
       },
       select: { id: true },
     });
@@ -280,6 +281,18 @@ describe("Reseñas multi-tenant — listado público y lecturas por propiedad", 
     expect(clientProfile.name).toBe("Cliente uno");
     expect(clientProfile.phone).toBeUndefined();
     expect(clientProfile.userId).toBeUndefined();
+
+    // Privacidad de la cita: no se exponen notas clínicas, montos ni campos internos de la cita.
+    const appointmentData = response.body[0].appointment;
+    expect(appointmentData.notes).toBeUndefined();
+    expect(appointmentData.price).toBeUndefined();
+    expect(appointmentData.date).toBeUndefined();
+    expect(appointmentData.status).toBeUndefined();
+    expect(appointmentData.startMin).toBeUndefined();
+    expect(appointmentData.endMin).toBeUndefined();
+    expect(appointmentData.serviceId).toBeUndefined();
+    expect(appointmentData.paymentStatus).toBeUndefined();
+    expect(appointmentData.clientProfileId).toBeUndefined();
   });
 
   it("no expone las reseñas del profesional desde un tenant donde no está afiliado", async () => {

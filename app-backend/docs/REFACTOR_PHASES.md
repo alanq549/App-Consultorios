@@ -410,7 +410,7 @@ export interface CatalogReader {
 
 - Backfill de afiliación (Fase 3, diferido) — `catalog/infrastructure/legacy/*` permanece; requiere inventario, mapeos aprobados y dry-run antes de `--apply`.
 - Frontera de elegibilidad Profiles↔Catalog — `PrismaCatalogSpecialtyChecker` lee `professionalSpecialty` (owner Catalog) como puerto de Profiles; aceptado y documentado en [08-INTEGRACION-CIERRE.md](FASE5_CATALOG/08-INTEGRACION-CIERRE.md).
-- Snapshots y concurrencia de citas — corresponden a Fase 6/7.
+- Snapshots históricos de citas corresponden a Fase 7; la garantía de concurrencia quedó implementada en Fase 6 y debe preservarse como regresión.
 
 **Fase 6 — Scheduling** está **`CLOSED / APPROVED` el 2026-11-15**. El plano se desglosó en misiones independientes de menos de 100 líneas en [FASE6_SCHEDULING/00-PLAN.md](FASE6_SCHEDULING/00-PLAN.md). Misión 0 (D0-1–D0-9, incluido flujo dedicado de Profiles para zona IANA y lock común con reservas) **aprobada el 2026-11-15**. Misión 1 (semántica temporal y migración) **`APROBADA / CLOSED` el 2026-11-15** sin hallazgos bloqueantes; evidencia en [FASE6_SCHEDULING/02-TIEMPO-Y-MIGRACION.md](FASE6_SCHEDULING/02-TIEMPO-Y-MIGRACION.md). Misión 2 (ownership de agenda) **`APROBADA / CLOSED` el 2026-11-15** (P3 no bloqueante atendido); evidencia en [FASE6_SCHEDULING/03-OWNERSHIP-AGENDA.md](FASE6_SCHEDULING/03-OWNERSHIP-AGENDA.md). Misión 3 (gestión de horarios) **`APROBADA / CLOSED` el 2026-11-15** (dos hallazgos P2 corregidos); evidencia en [FASE6_SCHEDULING/04-GESTION-HORARIOS.md](FASE6_SCHEDULING/04-GESTION-HORARIOS.md). Misión 4 (cálculo de disponibilidad) **`APROBADA / CLOSED` el 2026-11-15** (P2 de alineación de slot en la reserva de invitado corregido y aprobado en la re-revisión): el cálculo de slots se migró al contexto Scheduling (política pura D0-7 + caso de uso `GetAvailability` con puertos) y Appointments delega en él; evidencia en [FASE6_SCHEDULING/05-DISPONIBILIDAD.md](FASE6_SCHEDULING/05-DISPONIBILIDAD.md). Misión 5 (garantía contra reservas solapadas) **`APROBADA / CLOSED` el 2026-11-15** (constraint `EXCLUDE USING gist` como autoridad final y traducción de `23P01` a 409); evidencia en [FASE6_SCHEDULING/06-CONCURRENCIA.md](FASE6_SCHEDULING/06-CONCURRENCIA.md). Misión 6 (integración, retirada del legacy y cierre) **`APROBADA / CLOSED` el 2026-11-15** (retirado `src/modules/schedule/`; corregido el orden de `express-async-errors`; P3 documental alineado); evidencia en [FASE6_SCHEDULING/07-INTEGRACION-CIERRE.md](FASE6_SCHEDULING/07-INTEGRACION-CIERRE.md).
 
@@ -461,49 +461,34 @@ No iniciar ni aprobar esta fase si la zona, el ownership de agenda, el mecanismo
 
 ## Fase 7 — Appointments
 
-### Objetivo
+**Estado: `CLOSED / APPROVED` (2026-11-21).** Todas las misiones (0 a 7) fueron aprobadas e implementadas según [FASE7_APPOINTMENTS/00-PLAN.md](FASE7_APPOINTMENTS/00-PLAN.md). Se retiró `appointments.service.ts`, se blindó el lifecycle, se aislaron snapshots históricos inmutables, se introdujo outbox transaccional, se desacopló el participante XOR/guest con retención, y se protegió la persistencia mediante puertos y casos de uso. Fase 8 queda habilitada.
 
-Dividir el `AppointmentService` actual en casos de uso y proteger el ciclo de vida de la cita.
+### Objetivo y límites
 
-### Contexto propietario
+Convertir `Appointment` en el agregado raíz de su bounded context, preservar snapshots históricos y unificar reserva, lifecycle, worker y lecturas bajo casos de uso. No iniciar código/schema/migraciones hasta aprobar D0-1–D0-12 en [FASE7_APPOINTMENTS/01-DECISIONES.md](FASE7_APPOINTMENTS/01-DECISIONES.md).
 
-```text
-src/modules/appointments/
-```
+### Misiones
 
-### Casos de uso
+| Orden | Resultado |
+|---|---|
+| 0 | Decidir participante XOR, guest/actor, snapshots, datos legacy, cambios de oferta, lifecycle, cancelación, pagos, tenant, eventos y HTTP |
+| 1–2 | Modelar participante/guest y snapshots históricos con migración auditable |
+| 3 | Centralizar reglas de estado, autorización, cancelación y pago |
+| 4–5 | Migrar creación, transiciones, worker y eventos a casos de uso |
+| 6 | Separar queries y DTOs de historial/próximas citas |
+| 7 | Validar integración, retirar duplicación y cerrar con evidencia |
 
-- `CreateAppointment`;
-- `ConfirmAppointment`;
-- `CancelAppointment`;
-- `CompleteAppointment`;
-- `GetUpcomingAppointments`;
-- `GetAppointmentHistory`.
+### Reglas hexagonales + DDD
 
-### Dependencias permitidas
+- `domain/` contiene agregado, invariantes y transiciones; no importa Prisma, Express, Catalog, Scheduling ni Notifications.
+- `application/` orquesta casos de uso mediante puertos; `infrastructure/` implementa repositorios/transacciones; `http/` adapta DTOs.
+- `app.wiring.ts` es el composition root. Consumir `CatalogReader`, contrato de Scheduling, `AppointmentRepository` y `EventPublisher`; no repositorios de otros contextos.
+- Mantener el lock compartido y la constraint de intervalos aprobados en Fase 6; no reinterpretar zona/instantes.
+- Notificaciones consumen eventos desde Fase 8; no enviar email ni llamar NotificationService desde transacciones de cita.
 
-- `CatalogReader`;
-- `AvailabilityReader`;
-- `AppointmentRepository`;
-- `EventPublisher`.
+### Bloqueadores y cierre
 
-### No permitido
-
-- `AppointmentService` como dueño de todos los casos;
-- `appointments` creando directamente notificaciones;
-- filtros `where: any`;
-- includes Prisma duplicados en cada método;
-- filtrado en memoria de grandes listados cuando puede hacerse en DB.
-
-### Criterios de aceptación
-
-- [ ] las transiciones de estado están centralizadas;
-- [ ] cada operación verifica tenant y autorización;
-- [ ] el cliente solo puede operar sus citas;
-- [ ] el profesional solo puede operar sus citas;
-- [ ] las reservas concurrentes tienen protección;
-- [ ] la transacción principal no depende de que un email se envíe;
-- [ ] se publica un evento después de confirmar la operación.
+La XOR actual de participante no está garantizada en DB; `create-guest` carece de autenticación/rate limit observado; y los datos comerciales históricos hoy se leen del Service actual. Resolver según las propuestas D0 concretas en Misión 0 antes de implementación. La Misión 3 depende también de Misión 1 para definir actores. Cerrar solo con migración reconciliada, pruebas de dominio/DB/HTTP, typecheck, build y revisión independiente.
 
 ---
 
@@ -606,7 +591,7 @@ Esta sección no implementa ninguna fase. Define qué decisiones deben estar cer
 | Fase 4 — Profiles | Las decisiones D1–D8 de ownership global/tenant, roles, lifecycle, specialty, certificados y visibilidad fueron **aprobadas e implementadas** en [FASE4_PROFILES/00-PLAN.md](FASE4_PROFILES/00-PLAN.md). Se resolvieron los gaps de visibilidad, desacoplamiento de storage, entrega autenticada de certificados y el contrato de suspensión coordinada con Catalog (D5). |
 | Fase 5 — Catalog | Las decisiones de catálogo global versus tenant-owned, propiedad de `Specialty`, regla para servicios reservables y efecto de cambios con citas futuras fueron **aprobadas e implementadas** en [FASE5_CATALOG/00-PLAN.md](FASE5_CATALOG/00-PLAN.md) y cerradas en [FASE5_CATALOG/08-INTEGRACION-CIERRE.md](FASE5_CATALOG/08-INTEGRACION-CIERRE.md). El contrato Profiles de D5 (suspender `ProfessionalProfile` al revocar la última `ProfessionalSpecialty` aprobada, en la misma unidad transaccional) quedó integrado. |
 | Fase 6 — Scheduling | D0-1–D0-9 **aprobadas** en [FASE6_SCHEDULING/01-DECISIONES.md](FASE6_SCHEDULING/01-DECISIONES.md): timezone IANA, ruta/actor de configuración, lock compartido por cambios de zona, Create/Update/Deactivate (adquirido antes de leer estado) y reservas normales/guest, pruebas de carreras entre mutaciones y con reservas, DST, fecha civil/mapeo histórico, semana ISO, agenda global profile-owned (Fase 3 E), autoridad/excepciones, reglas de slots, constraint contra solapamientos y cambios compatibles con citas. Implementación por misiones **cerrada**: Misión 0 aprobada; Misión 1 (`APROBADA / CLOSED`, 2026-11-15) en [FASE6_SCHEDULING/02-TIEMPO-Y-MIGRACION.md](FASE6_SCHEDULING/02-TIEMPO-Y-MIGRACION.md); Misión 2 (`APROBADA / CLOSED`, 2026-11-15) en [FASE6_SCHEDULING/03-OWNERSHIP-AGENDA.md](FASE6_SCHEDULING/03-OWNERSHIP-AGENDA.md); Misión 3 (gestión de horarios) **`APROBADA / CLOSED` el 2026-11-15** (dos hallazgos P2 corregidos) en [FASE6_SCHEDULING/04-GESTION-HORARIOS.md](FASE6_SCHEDULING/04-GESTION-HORARIOS.md); Misión 4 (cálculo de disponibilidad) **`APROBADA / CLOSED` el 2026-11-15** (P2 de alineación de slot en la reserva de invitado corregido y re-revisado) en [FASE6_SCHEDULING/05-DISPONIBILIDAD.md](FASE6_SCHEDULING/05-DISPONIBILIDAD.md); Misión 5 (garantía contra reservas solapadas) **`APROBADA / CLOSED` el 2026-11-15** (constraint `EXCLUDE USING gist` con guardián NULL corregido en validación) en [FASE6_SCHEDULING/06-CONCURRENCIA.md](FASE6_SCHEDULING/06-CONCURRENCIA.md); y Misión 6 (integración, retirada del módulo legacy `src/modules/schedule/` y cierre) **`APROBADA / CLOSED` el 2026-11-15** en [FASE6_SCHEDULING/07-INTEGRACION-CIERRE.md](FASE6_SCHEDULING/07-INTEGRACION-CIERRE.md). **Fase 6 `CLOSED / APPROVED` el 2026-11-15**; los snapshots históricos y las políticas de cancelación/pago pasan explícitamente a Fase 7. |
-| Fase 7 — Appointments | Deben estar definidos el invariant de participante cliente/guest, lifecycle de guest, snapshots históricos de servicio/precio/duración/profesional/clínica/timezone, políticas de cancelación y pago, autoridad de reserva y garantía contra doble booking. |
+| Fase 7 — Appointments | **`CLOSED / APPROVED` (2026-11-21)** en [FASE7_APPOINTMENTS/00-PLAN.md](FASE7_APPOINTMENTS/00-PLAN.md): D0-1–D0-12 implementadas y aprobadas; participante XOR, idempotencia/retención guest, snapshots históricos, lifecycle/auditoría append-only, outbox transaccional, cursor HMAC y desacoplamiento con puertos (`AppointmentReviewEligibilityPort`). Se retiró el monolito `appointments.service.ts`. |
 | Fase 8 — Notifications | Deben estar definidos canales, ownership tenant/usuario, eventos que producen notificaciones, retry, idempotencia, retención y comportamiento ante fallos parciales. `NotificationService` actual no debe confundirse con el bounded context candidato `Notifications`. |
 | Fase 9 — Reviews y Preferences | Reviews requiere decisión sobre rating derivado/proyección, moderación/eliminación, visibilidad y retención. Preferences requiere decidir si `CustomConfig` es personal, tenant-owned o dividido. Preferences puede evolucionar parcialmente después de Identity si su alcance tenant queda explícitamente pendiente. |
 | Fase 10 — Endurecimiento SaaS | Deben estar cerrados tenant resolution, retención/anonimización, auditoría administrativa, canales/eventos, storage tenant-aware, límites operativos y criterios de recuperación. |

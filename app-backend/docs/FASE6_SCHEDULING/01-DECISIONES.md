@@ -1,8 +1,8 @@
 # Misión 0 — Decisiones de diseño de Scheduling
 
-**Estado: READY FOR REVIEW — propuestas concretas; requieren aprobación formal antes de implementar.** No modificar código, schema ni datos en esta misión.
+**Estado: APROBADA / CLOSED — 2026-11-15.** D0-1–D0-9 fueron aprobadas por revisión independiente y la Fase 6 quedó cerrada tras completar las Misiones 1–6. Las decisiones implementadas y su evidencia se registran en [00-PLAN.md](00-PLAN.md) y [07-INTEGRACION-CIERRE.md](07-INTEGRACION-CIERRE.md).
 
-## Evidencia
+## Evidencia del baseline (antes de la implementación)
 
 - Fase 3 E aprobó `Schedule` global por `ProfessionalProfile`; tenant solo controla visibilidad y acceso público. `Schedule` no tiene `tenantId`.
 - `Tenant` y `ProfessionalProfile` no tienen timezone. `Appointment.date` codifica fecha a medianoche UTC; `startMin` se combina actualmente como UTC. El DTO acepta `0–6`; en cambio, reserva/fixtures y algunos seeds usan `1–7`, con al menos un comentario del seed que no coincide con `7`.
@@ -10,7 +10,7 @@
 - Reserva bloquea la fila de Service y busca solapamientos, pero no serializa servicios distintos; DB solo garantiza inicio idéntico.
 - El caso de uso actual de edición de perfil solo permite nombre, apellido y teléfono; no existe flujo de configuración/cambio de zona.
 
-## Decisiones propuestas
+## Decisiones aprobadas
 
 | ID | Decisión propuesta | Motivo / consecuencia |
 |---|---|---|
@@ -25,7 +25,7 @@
 
 ## D0-9 — Configurar y cambiar zona en Profiles
 
-- Añadir operación dedicada autenticada, propuesta `PUT /api/professionals/me/time-zone` con `{ timeZone }`; no ampliar el PATCH genérico de datos personales. Solo el titular `PROFESSIONAL` cambia su zona.
+- Añadir operación dedicada autenticada `PUT /api/professionals/me/time-zone` con `{ timeZone }`; no ampliar el PATCH genérico de datos personales. Solo el titular `PROFESSIONAL` cambia su zona.
 - `SetProfessionalTimeZone` valida un identificador IANA existente. Configuración inicial requiere valor explícito. No hay default, herencia del tenant ni fallback a UTC/host. Sin zona, disponibilidad/reserva fallan explícitamente.
 - El campo puede quedar nullable solo durante el rollout; `NULL` nunca se interpreta como una zona. La configuración inicial se bloquea mientras haya citas activas legacy, migradas con snapshot UTC, hasta que terminen/se cancelen.
 - En una transacción, adquirir `ProfessionalProfile FOR UPDATE`, consultar citas `PENDING/CONFIRMED` con `endsAt > now`; si hay alguna, rechazar sin escritura. Solo entonces actualizar la zona.
@@ -37,8 +37,6 @@
 
 ## Cierre de misión
 
-- Reviewer acepta/rechaza cada D0; alternativas registran efectos en schema, compatibilidad, backfill y pruebas.
-- Actualizar baseline y misiones dependientes. Hasta aprobación formal: **no autorizado código/schema/migraciones**.
-- Probar en DB real mutación de horario vs reserva, en ambas órdenes y con reserva guest: reserva primero → mutación ve la cita y falla si la deja fuera; mutación primero → reserva espera, lee horario nuevo y se rechaza si queda fuera. Nunca confirmar ambos resultados incompatibles.
-- Probar en DB real dos `CreateSchedule`/`UpdateSchedule` concurrentes al mismo perfil, incluyendo cambios que individualmente parecen aditivos: ambas serializan antes de leer y no pueden producir bloques solapados ni dejar citas sin cobertura.
+- D0-1–D0-9 aprobadas por revisión independiente el 2026-11-15; su implementación se completó en las Misiones 1–6. Evidencia y validaciones en [00-PLAN.md](00-PLAN.md) y [07-INTEGRACION-CIERRE.md](07-INTEGRACION-CIERRE.md).
+- Las pruebas DB reales cubren carreras entre reservas normales/guest, cambios de zona y mutaciones de horario en ambos órdenes; las invariantes de cobertura y ausencia de solapamientos se verifican en los tests de Scheduling.
 - La persistencia temporal no sustituye snapshots de precio/duración de Fase 7.

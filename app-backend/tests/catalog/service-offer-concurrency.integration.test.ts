@@ -12,16 +12,15 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import prisma from "@/shared/database/prisma";
-import { AppointmentService } from "@/modules/appointments/appointments.service";
+import { PrismaAppointmentBookingAdapter } from "@/modules/appointments/infrastructure/prisma/prisma-appointment-booking-adapter";
 import { PrismaServiceOfferRepository } from "@/modules/catalog/infrastructure/prisma/prisma-service-offer-repository";
 import { PrismaOfferAppointmentPolicy } from "@/modules/catalog/infrastructure/prisma/prisma-offer-appointment-policy";
 import { PrismaSpecialtyRepository } from "@/modules/catalog/infrastructure/prisma/prisma-specialty-repository";
 import { PrismaProfessionalSpecialtyRepository } from "@/modules/catalog/infrastructure/prisma/prisma-professional-specialty-repository";
 import { PrismaProfessionalTenantContext } from "@/modules/profiles/infrastructure/prisma/prisma-professional-tenant-context";
 import { PrismaCatalogReader } from "@/modules/catalog/infrastructure/prisma/prisma-catalog-reader";
-import { GetAvailabilityUseCase, ValidateBookableSlotUseCase } from "@/modules/scheduling";
+import { ValidateBookableSlotUseCase } from "@/modules/scheduling";
 import { PrismaActiveAppointmentReader } from "@/modules/scheduling/infrastructure/prisma/prisma-active-appointment-reader";
-import { PrismaProfessionalTimeZoneReader } from "@/modules/scheduling/infrastructure/prisma/prisma-professional-time-zone-reader";
 import { PrismaScheduleReader } from "@/modules/scheduling/infrastructure/prisma/prisma-schedule-reader";
 import { PrismaTransactionRunner } from "@/shared/database/prisma-transaction-context";
 import { UpdateServiceOfferUseCase } from "@/modules/catalog/application/use-cases/update-service-offer.use-case";
@@ -30,6 +29,7 @@ import {
   ServiceImmutableTermsWithAppointmentsError,
   ServiceHasPendingAppointmentsError,
 } from "@/modules/catalog/domain/catalog-errors";
+import { createAppointmentBookingUseCases } from "../support/appointment-booking-use-cases";
 
 const SUITE_TIMEOUT_MS = 30_000;
 const LOCK_DETECTION_TIMEOUT_MS = 3_000;
@@ -45,6 +45,7 @@ interface Scenario {
   affiliationId: number;
   serviceId: number;
   clientProfileId: number;
+  clientUserId: number;
   date: string;
 }
 
@@ -69,6 +70,8 @@ describe("Integración Catalog–Appointments: serialización D5 de la oferta ba
     appointmentPolicy,
     transactionRunner,
   );
+  let bookingAdapter: PrismaAppointmentBookingAdapter;
+  let bookings: ReturnType<typeof createAppointmentBookingUseCases>;
 
   const userIds: number[] = [];
   const tenantIds: number[] = [];
@@ -83,16 +86,11 @@ describe("Integración Catalog–Appointments: serialización D5 de la oferta ba
     const catalogReader = new PrismaCatalogReader();
     const schedules = new PrismaScheduleReader();
     const appointments = new PrismaActiveAppointmentReader();
-    AppointmentService.injectDependencies({
+    bookingAdapter = new PrismaAppointmentBookingAdapter({
       catalogReader,
-      availability: new GetAvailabilityUseCase({
-        catalogReader,
-        timeZones: new PrismaProfessionalTimeZoneReader(),
-        schedules,
-        appointments,
-      }),
       bookableSlotValidator: new ValidateBookableSlotUseCase(schedules, appointments),
     });
+    bookings = createAppointmentBookingUseCases(bookingAdapter);
 
     // Calienta la conexión a Neon: la primera invocación puede fallar si el endpoint está
     // suspendido, lo que provocaría un falso negativo en la siembra.
@@ -110,9 +108,15 @@ describe("Integración Catalog–Appointments: serialización D5 de la oferta ba
     // Orden respetando las FK Restrict: citas -> ofertas -> afiliaciones -> usuarios -> tenants.
     // Las notificaciones (`Notification.appointmentId`) se eliminan por CASCADE con la cita.
     if (serviceIds.length > 0) {
-      await prisma.appointment
-        .deleteMany({ where: { serviceId: { in: serviceIds } } })
-        .catch(() => {});
+      const appointments = await prisma.appointment.findMany({
+        where: { serviceId: { in: serviceIds } },
+        select: { id: true },
+      }).catch(() => []);
+      const appointmentIds = appointments.map(({ id }) => id);
+      if (appointmentIds.length > 0) {
+        await prisma.appointmentOutboxEvent.deleteMany({ where: { aggregateId: { in: appointmentIds } } }).catch(() => {});
+        await prisma.appointment.deleteMany({ where: { id: { in: appointmentIds } } }).catch(() => {});
+      }
       await prisma.service
         .deleteMany({ where: { id: { in: serviceIds } } })
         .catch(() => {});
@@ -245,6 +249,7 @@ describe("Integración Catalog–Appointments: serialización D5 de la oferta ba
       affiliationId: affiliation.id,
       serviceId: service.id,
       clientProfileId: clientProfile.id,
+      clientUserId: clientUser.id,
       date,
     };
   }
@@ -302,8 +307,9 @@ describe("Integración Catalog–Appointments: serialización D5 de la oferta ba
 
   /// Ejecuta una reserva de cita (Appointments) para el escenario dado.
   function bookAppointment(scenario: Scenario): Promise<unknown> {
-    return AppointmentService.create(
-      scenario.clientProfileId,
+    return bookings.authenticated(
+      scenario.clientUserId,
+      scenario.tenantId,
       {
         professionalProfileId: scenario.professionalProfileId,
         serviceId: scenario.serviceId,
@@ -311,7 +317,6 @@ describe("Integración Catalog–Appointments: serialización D5 de la oferta ba
         startMin: START_MIN,
         notes: "reserva concurrente",
       },
-      scenario.tenantId,
     );
   }
 

@@ -1,0 +1,150 @@
+"use strict";
+/// ARCHIVO: src/app.wiring.ts
+/// Composition Root de aplicación — Fase 5, Misiones 1 y 2.
+///
+/// Único punto de la aplicación autorizado a conocer las implementaciones concretas
+/// de infraestructura de TODOS los módulos y a ensamblarlas entre sí.
+/// La dirección de dependencias es: Composition Root -> Módulos (mediante inyección de dependencias).
+/// Ningún módulo de negocio importa directamente este archivo.
+///
+/// Regla: src/app.ts registra rutas, src/app.wiring.ts ensambla dependencias.
+var __importDefault = (this && this.__importDefault) || function (mod) {
+    return (mod && mod.__esModule) ? mod : { "default": mod };
+};
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.appointmentsContainer = exports.scheduleRouter = exports.schedulingContainer = exports.professionalProfileRouter = exports.adminRouter = exports.catalogTaxonomyService = exports.serviceOfferRouter = exports.specialtyRouter = exports.serviceOfferController = exports.professionalSpecialtyRouter = exports.professionalSpecialtyController = exports.specialtyController = exports.catalogContainer = void 0;
+const profiles_1 = require("./src/modules/profiles");
+const catalog_wiring_1 = require("./src/modules/catalog/catalog.wiring");
+const specialty_routes_1 = require("./src/modules/catalog/http/specialty.routes");
+const catalog_taxonomy_service_1 = require("./src/modules/catalog/infrastructure/catalog-taxonomy.service");
+const prisma_offer_appointment_policy_1 = require("@/modules/catalog/infrastructure/prisma/prisma-offer-appointment-policy");
+const notifications_service_1 = require("./src/modules/notifications/notifications.service");
+const reviews_service_1 = require("./src/modules/reviews/reviews.service");
+const admin_routes_1 = require("./src/modules/admin/admin.routes");
+const professionalprofile_routes_1 = require("./src/modules/users/professionalprofile/professionalprofile.routes");
+const auth_service_1 = require("./src/modules/auth/auth.service");
+const ioredis_1 = __importDefault(require("ioredis"));
+const appointments_wiring_1 = require("@/modules/appointments/appointments.wiring");
+const scheduling_wiring_1 = require("@/modules/scheduling/scheduling.wiring");
+const payload_hasher_1 = require("@/modules/appointments/application/use-cases/idempotency/payload-hasher");
+// Valida claves y versión activa al cargar el composition root, antes de aceptar reservas.
+(0, payload_hasher_1.validateHmacConfiguration)();
+// ── 1. Infraestructura de Profiles consumida por Catalog ─────────────────────
+const affiliationChecker = new profiles_1.PrismaActiveAffiliationChecker();
+const profilesEligibilityService = new profiles_1.PrismaProfilesEligibilityService();
+const professionalTenantContext = new profiles_1.PrismaProfessionalTenantContext();
+// Adaptador: ProfileSuspensionPort -> Profiles
+// Se propaga el TransactionContext sellado; la extracción del cliente transaccional
+// la realiza Profiles, que exige contexto activo (sin fallback al cliente global).
+const profileSuspensionAdapter = {
+    async suspendIfNoApprovedSpecialties(professionalId, tx) {
+        return profilesEligibilityService.suspendOnSpecialtyRevoked(professionalId, tx);
+    },
+};
+// Adaptador: ProfessionalProfilePort -> Profiles (Lookup y Row-level Lock FOR UPDATE)
+const professionalProfileAdapter = {
+    async findProfileIdByUserId(userId, tx) {
+        return profilesEligibilityService.findProfileIdByUserId(userId, tx);
+    },
+    async lockProfileForUpdate(profileId, tx) {
+        await profilesEligibilityService.lockProfileForUpdate(profileId, tx);
+    },
+};
+// Adaptador: CatalogNotificationPort -> NotificationsService
+const catalogNotificationsAdapter = {
+    async notifySpecialtyRequested(professionalId) {
+        await notifications_service_1.NotificationService.notifySpecialtyRequested(professionalId);
+    },
+    async notifySpecialtyApproved(professionalId) {
+        await notifications_service_1.NotificationService.notifySpecialtyApproved(professionalId);
+    },
+    async notifySpecialtyRejected(professionalId) {
+        await notifications_service_1.NotificationService.notifySpecialtyRejected(professionalId);
+    },
+    async notifyProfileSuspended(professionalId) {
+        await notifications_service_1.NotificationService.notifyProfileSuspended(professionalId);
+    },
+};
+// ── 2. Ensamblado del Bounded Context Catalog ────────────────────────────────
+// Adaptador: OfferWriteContextPort -> Profiles (contexto D4: perfil, membresía y afiliación).
+const offerWriteContextAdapter = {
+    resolve(params) {
+        return professionalTenantContext.resolve(params);
+    },
+};
+// Adaptador: OfferAppointmentPolicyPort -> Catalog (sondeo read-only de citas, D5).
+const offerAppointmentPolicyAdapter = new prisma_offer_appointment_policy_1.PrismaOfferAppointmentPolicy();
+exports.catalogContainer = (0, catalog_wiring_1.createCatalogCompositionRoot)({
+    affiliationChecker,
+    profileSuspension: profileSuspensionAdapter,
+    professionalProfilePort: professionalProfileAdapter,
+    notifications: catalogNotificationsAdapter,
+    offerWriteContext: offerWriteContextAdapter,
+    offerAppointmentPolicy: offerAppointmentPolicyAdapter,
+});
+exports.specialtyController = exports.catalogContainer.specialtyController, exports.professionalSpecialtyController = exports.catalogContainer.professionalSpecialtyController, exports.professionalSpecialtyRouter = exports.catalogContainer.professionalSpecialtyRouter, exports.serviceOfferController = exports.catalogContainer.serviceOfferController;
+/** Router canónico de especialidades para app.ts. */
+exports.specialtyRouter = (0, specialty_routes_1.createSpecialtyRouter)(exports.specialtyController);
+/** Router canónico de ofertas reservables para app.ts (montado en /api/services). */
+exports.serviceOfferRouter = exports.catalogContainer.serviceOfferRouter;
+/** Servicio de taxonomía de catálogo ensamblado para consumo inter-módulos. */
+exports.catalogTaxonomyService = new catalog_taxonomy_service_1.CatalogTaxonomyService(exports.catalogContainer.specialtyRepo);
+// ── 3. Ensamblado de routers de módulos consumidores de Catalog ───────────────
+exports.adminRouter = (0, admin_routes_1.createAdminRouter)({
+    professionalSpecialtyController: exports.professionalSpecialtyController,
+});
+exports.professionalProfileRouter = (0, professionalprofile_routes_1.createProfessionalProfileRouter)({
+    professionalSpecialtyController: exports.professionalSpecialtyController,
+});
+// ── 4. Ensamblado del Bounded Context Scheduling ─────────────────────────────
+// Gestión de horarios (D0-9), proyección pública de la agenda (D0-3) y cálculo de disponibilidad
+// (D0-4/D0-7). El contexto es dueño de la agenda y de la política de slots; consume el contrato de
+// lectura reservable de Catalog y el verificador de afiliación ACTIVE de Profiles.
+exports.schedulingContainer = (0, scheduling_wiring_1.createSchedulingCompositionRoot)({
+    affiliationChecker,
+    catalogReader: exports.catalogContainer.catalogReader,
+});
+/** Router canónico de horarios y agenda pública para app.ts (montado en /api/schedules). */
+exports.scheduleRouter = exports.schedulingContainer.scheduleRouter;
+// ── 5. Inyección de dependencias desde Composition Root hacia módulos de negocio
+auth_service_1.AuthService.injectDependencies({ catalogTaxonomy: exports.catalogTaxonomyService });
+// Appointments consume el contrato `CatalogReader` de Catalog (Misión 5): lectura reservable
+// tipada y tenant-aware, sin importar el repositorio Prisma ni las tablas del catálogo. La
+// proyección de disponibilidad la provee el contexto Scheduling.
+// Cliente Redis distribuido para rate limiting y colas de citas (D0-2)
+const isTestRuntime = process.env.VITEST === "true" || process.env.NODE_ENV === "test";
+function resolveRedisUrl() {
+    if (!isTestRuntime)
+        return process.env.REDIS_URL;
+    const testRedisUrl = process.env.TEST_REDIS_URL;
+    const expectedHost = process.env.TEST_REDIS_HOST?.trim().toLowerCase();
+    if (!testRedisUrl || !expectedHost) {
+        throw new Error("Vitest requiere TEST_REDIS_URL y TEST_REDIS_HOST; no se permite usar REDIS_URL.");
+    }
+    const testHost = new URL(testRedisUrl).hostname.toLowerCase();
+    if (testHost !== expectedHost ||
+        !testHost.endsWith(".upstash.io")) {
+        throw new Error("TEST_REDIS_URL debe coincidir con TEST_REDIS_HOST y ser un endpoint Upstash.");
+    }
+    return testRedisUrl;
+}
+const redisUrl = resolveRedisUrl();
+const redisClient = redisUrl
+    ? new ioredis_1.default(redisUrl, {
+        maxRetriesPerRequest: 1,
+        lazyConnect: !isTestRuntime,
+        enableOfflineQueue: false,
+    })
+    : null;
+exports.appointmentsContainer = (0, appointments_wiring_1.createAppointmentsCompositionRoot)({
+    redisClient,
+    allowInMemoryFallback: process.env.NODE_ENV === "test",
+    availabilityQuery: exports.schedulingContainer.getAvailability,
+    bookingDependencies: {
+        catalogReader: exports.catalogContainer.catalogReader,
+        bookableSlotValidator: exports.schedulingContainer.validateBookableSlot,
+    },
+});
+// Reviews consulta elegibilidad/participación mediante el contrato de Appointments;
+// la implementación Prisma permanece dentro del adaptador de infraestructura de ese contexto.
+reviews_service_1.ReviewsService.injectAppointmentEligibility(exports.appointmentsContainer.appointmentReviewEligibility);

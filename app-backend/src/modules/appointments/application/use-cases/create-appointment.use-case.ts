@@ -3,22 +3,13 @@ import type { ClientProfileLookupPort } from "../ports/client-profile-lookup.por
 import type { AppointmentUnitOfWork } from "../ports/appointment-unit-of-work.port";
 import type { ReservationLockPort } from "../ports/reservation-lock.port";
 import type { AppointmentOutboxPort } from "../ports/appointment-outbox.port";
-import type { TransactionContext } from "@/shared/types/transaction-context";
 import { ClientProfileNotFoundError } from "../../domain/appointment-errors";
+import type { AuthenticatedBookingPort } from "../ports/authenticated-booking.port";
 
 export interface CreateAppointmentInput {
   actorUserId: number;
   tenantId: number;
   data: CreateAppointmentDTO;
-}
-
-export interface AuthenticatedBookingPort {
-  book(input: {
-    clientProfileId: number;
-    tenantId: number;
-    data: CreateAppointmentDTO;
-    tx: TransactionContext;
-  }): Promise<AppointmentResponseDTO | null>;
 }
 
 /** Application orchestration for an authenticated booking; all reads/writes share its UoW. */

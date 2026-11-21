@@ -24,12 +24,12 @@ import type { CatalogNotificationPort } from "@/modules/catalog/application/port
 import type { OfferWriteContextPort } from "@/modules/catalog/application/ports/offer-write-context.port";
 import type { OfferAppointmentPolicyPort } from "@/modules/catalog/application/ports/offer-appointment-policy.port";
 import { NotificationService } from "@/modules/notifications/notifications.service";
+import { ReviewsService } from "@/modules/reviews/reviews.service";
 
 import { createAdminRouter } from "@/modules/admin/admin.routes";
 import { createProfessionalProfileRouter } from "@/modules/users/professionalprofile/professionalprofile.routes";
 import { AuthService } from "@/modules/auth/auth.service";
 import IORedis from "ioredis";
-import { AppointmentService } from "@/modules/appointments/appointments.service";
 import { createAppointmentsCompositionRoot } from "@/modules/appointments/appointments.wiring";
 import { createSchedulingCompositionRoot } from "@/modules/scheduling/scheduling.wiring";
 import { validateHmacConfiguration } from "@/modules/appointments/application/use-cases/idempotency/payload-hasher";
@@ -175,11 +175,13 @@ const redisClient = redisUrl
 export const appointmentsContainer = createAppointmentsCompositionRoot({
   redisClient,
   allowInMemoryFallback: process.env.NODE_ENV === "test",
+  availabilityQuery: schedulingContainer.getAvailability,
+  bookingDependencies: {
+    catalogReader: catalogContainer.catalogReader,
+    bookableSlotValidator: schedulingContainer.validateBookableSlot,
+  },
 });
 
-AppointmentService.injectDependencies({
-  catalogReader: catalogContainer.catalogReader,
-  availability: schedulingContainer.getAvailability,
-  bookableSlotValidator: schedulingContainer.validateBookableSlot,
-  appointmentOutbox: appointmentsContainer.appointmentOutbox,
-});
+// Reviews consulta elegibilidad/participación mediante el contrato de Appointments;
+// la implementación Prisma permanece dentro del adaptador de infraestructura de ese contexto.
+ReviewsService.injectAppointmentEligibility(appointmentsContainer.appointmentReviewEligibility);

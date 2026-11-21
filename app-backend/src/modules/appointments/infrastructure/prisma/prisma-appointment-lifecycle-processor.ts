@@ -1,4 +1,4 @@
-/// ARCHIVO: src/modules/appointments/appointment-lifecycle.ts
+/// ARCHIVO: src/modules/appointments/infrastructure/prisma/prisma-appointment-lifecycle-processor.ts
 /// Orquestador global del ciclo de vida de las citas.
 ///
 /// Propósito: extraer la lógica del cron a una función testeable. Es un job de sistema de alcance
@@ -8,8 +8,8 @@
 
 import prisma from "@/shared/database/prisma";
 import { tryAppointmentInstants } from "@/shared/time/appointment-datetime";
-import { assertAppointmentLifecycleTransition } from "./domain/appointment-lifecycle-policy";
-import { PrismaAppointmentOutbox } from "./infrastructure/prisma/prisma-appointment-outbox";
+import { assertAppointmentLifecycleTransition } from "../../domain/appointment-lifecycle-policy";
+import { PrismaAppointmentOutbox } from "./prisma-appointment-outbox";
 import { createPrismaTransactionContext } from "@/shared/database/prisma-transaction-context";
 
 const appointmentOutbox = new PrismaAppointmentOutbox();
@@ -23,10 +23,8 @@ const appointmentOutbox = new PrismaAppointmentOutbox();
 /// (varias réplicas) ejecutan el cron a la vez, únicamente una gana la transición y notifica; la
 /// otra obtiene `count === 0` y no vuelve a notificar. No se requiere Redis ni lock distribuido.
 ///
-/// Limitación conocida: si el proceso cae **después** de confirmar el cambio de estado y **antes**
-/// de enviar la notificación, ésta puede perderse. La idempotencia protege contra el doble envío,
-/// no contra la pérdida; para entrega garantizada haría falta un outbox transaccional (un lock
-/// distribuido por sí solo no cierra esa ventana).
+/// El cambio de estado y el evento outbox se confirman en la misma transacción. El dispatcher puede
+/// reintentar la entrega tras fallos del proceso sin duplicar el cambio de lifecycle.
 ///
 /// @param now Instante de referencia (inyectable en pruebas; por defecto el actual).
 /// @returns Número de citas cuyo estado cambió.

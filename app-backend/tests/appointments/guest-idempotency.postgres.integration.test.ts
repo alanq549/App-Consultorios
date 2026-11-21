@@ -161,7 +161,7 @@ describe.skipIf(process.env.RUN_POSTGRES_INTEGRATION !== "1")("Guest idempotency
           return {
             guestId: guest.id,
             endsAt: end,
-            appointment: { id: appointment.id, date: appointment.date.toISOString(), startMin: 600, endMin: 630, status: "PENDING", service: { id: service.id, name: service.name, description: service.description, durationMin: 30, price: "100.00" }, professional: { id: profile.id, name: profile.name, user: { id: user.id, email: user.email } }, client: null },
+            appointment: { id: appointment.id, date: appointment.date.toISOString(), startMin: 600, endMin: 630, status: "PENDING", snapshotStatus: "VERIFIED", service: { id: service.id, name: service.name, description: service.description, durationMin: 30, price: "100.00", currency: "MXN", valueSource: "HISTORICAL_SNAPSHOT" }, professional: { id: profile.id, name: profile.name, user: { id: user.id, email: user.email } }, client: null },
           };
         },
       },
@@ -171,6 +171,7 @@ describe.skipIf(process.env.RUN_POSTGRES_INTEGRATION !== "1")("Guest idempotency
     );
     const request = { tenantId, ip: "integration", idempotencyKeyHeader: flowKey, data: { professionalProfileId: profile.id, serviceId: service.id, date: "2026-12-01", startMin: 600, guestName: "Integration Guest", guestEmail: "guest-flow@test.invalid" } };
     const [first, second] = await Promise.all([bookingUseCase.execute(request), bookingUseCase.execute(request)]);
+    if (!first || !second) throw new Error("Expected reservation and replay outcomes");
     expect([first.type, second.type].sort()).toEqual(["CREATED", "REPLAY"]);
     const created = first.type === "CREATED" ? first : second;
     const replay = first.type === "REPLAY" ? first : second;

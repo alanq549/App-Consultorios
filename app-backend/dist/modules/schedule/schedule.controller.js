@@ -4,7 +4,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ScheduleController = void 0;
-const prisma_1 = __importDefault(require("../../core/prisma"));
+const prisma_1 = __importDefault(require("../../src/shared/database/prisma"));
 const schedule_service_1 = require("./schedule.service");
 const schedule_dto_1 = require("./schedule.dto");
 class ScheduleController {
@@ -27,8 +27,15 @@ class ScheduleController {
     static async listByProfessional(req, res, next) {
         try {
             const profileId = Number(req.params.profileId);
-            const schedules = await schedule_service_1.ScheduleService.findByProfessional(profileId);
-            res.json(schedules);
+            const tenantId = res.locals.tenantId;
+            const schedules = await schedule_service_1.ScheduleService.findByProfessional(profileId, tenantId);
+            // El profesional no pertenece al tenant seleccionado: respuesta uniforme de no encontrado.
+            if (schedules === null) {
+                return res.status(404).json({
+                    message: "Perfil profesional no encontrado",
+                });
+            }
+            return res.json(schedules);
         }
         catch (err) {
             next(err);

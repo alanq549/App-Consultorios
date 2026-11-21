@@ -5,7 +5,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.NotificationService = void 0;
-const prisma_1 = __importDefault(require("../../core/prisma"));
+const prisma_1 = __importDefault(require("../../src/shared/database/prisma"));
 const client_1 = require("@prisma/client");
 class NotificationService {
     static async createNotification(userId, type, title, message, appointmentId) {
@@ -47,9 +47,15 @@ class NotificationService {
     static async notifyAppointmentCancelled(clientUserId, professionalUserId, appointmentId, cancelledBy) {
         const reason = cancelledBy === "SYSTEM"
             ? "La cita fue cancelada automáticamente por no confirmarse a tiempo"
-            : "La cita fue cancelada por el profesional";
+            : cancelledBy === "CLIENT"
+                ? "La cita fue cancelada por el cliente"
+                : "La cita fue cancelada por el profesional";
         await this.createNotification(clientUserId, client_1.NotificationType.APPOINTMENT_CANCELLED, "Cita cancelada", reason, appointmentId);
-        await this.createNotification(professionalUserId, client_1.NotificationType.APPOINTMENT_CANCELLED, "Cita cancelada", "La cita fue cancelada correctamente", appointmentId);
+        await this.createNotification(professionalUserId, client_1.NotificationType.APPOINTMENT_CANCELLED, "Cita cancelada", cancelledBy === "CLIENT"
+            ? "La cita fue cancelada por el cliente"
+            : cancelledBy === "SYSTEM"
+                ? "La cita fue cancelada automáticamente"
+                : "La cita fue cancelada por ti", appointmentId);
     }
     static async notifyAppointmentCompleted(clientUserId, professionalUserId, appointmentId) {
         await this.createNotification(clientUserId, client_1.NotificationType.APPOINTMENT_COMPLETED, "Cita completada", "Tu cita ha finalizado. Déjanos tu opinión.", appointmentId);

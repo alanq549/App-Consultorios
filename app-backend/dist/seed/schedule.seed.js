@@ -5,12 +5,12 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.seedSchedules = seedSchedules;
 // src/seed/schedule.seed.ts
-const prisma_1 = __importDefault(require("../core/prisma"));
+const prisma_1 = __importDefault(require("../shared/database/prisma"));
 async function seedSchedules() {
     const schedules = [
-        { profileId: 1, dayOfWeek: 1, startMin: 540, endMin: 1020, isActive: true }, // Lunes Juan
-        { profileId: 1, dayOfWeek: 7, startMin: 540, endMin: 1020, isActive: true }, // Lunes Juan
-        { profileId: 1, dayOfWeek: 2, startMin: 540, endMin: 1020, isActive: true }, // Martes Juan
+        { profileId: 1, dayOfWeek: 1, startMin: 540, endMin: 1020, isActive: true }, // Lunes Juan (ISO 1)
+        { profileId: 1, dayOfWeek: 7, startMin: 540, endMin: 1020, isActive: true }, // Domingo Juan (ISO 7)
+        { profileId: 1, dayOfWeek: 2, startMin: 540, endMin: 1020, isActive: true }, // Martes Juan (ISO 2)
         { profileId: 2, dayOfWeek: 1, startMin: 480, endMin: 960, isActive: true }, // Lunes Ana
     ];
     for (const sched of schedules) {

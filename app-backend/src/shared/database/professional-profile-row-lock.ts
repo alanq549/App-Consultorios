@@ -3,7 +3,7 @@
 /// `SELECT ... FOR UPDATE` (Fase 6, D0-9).
 ///
 /// Es el punto de serialización compartido por las mutaciones de agenda y las reservas: el cambio
-/// de zona horaria, el CRUD de horarios y `AppointmentService.create/createGuest` adquieren este
+/// de zona horaria, el CRUD de horarios y the authenticated and guest booking use cases adquieren este
 /// mismo lock como primera operación de su transacción, antes de leer estado (bloques, citas,
 /// zona). Así una reserva concurrente no puede colarse entre la validación y la escritura, ni usar
 /// una zona leída antes de que el profesional la cambie.

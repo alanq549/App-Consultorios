@@ -4,11 +4,17 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.seedClients = seedClients;
-// src/seed/client.seed.ts
-const prisma_1 = __importDefault(require("../core/prisma"));
-const client_1 = require("@prisma/client"); // enums
+const client_1 = require("@prisma/client");
 const bcrypt_1 = __importDefault(require("bcrypt"));
-const media_1 = require("../core/config/media");
+const media_1 = require("../src/core/config/media");
+const prisma_1 = __importDefault(require("../shared/database/prisma"));
+const prisma_catalog_reader_1 = require("../modules/catalog/infrastructure/prisma/prisma-catalog-reader");
+const seed_demo_appointment_1 = require("./seed-demo-appointment");
+const catalogReader = new prisma_catalog_reader_1.PrismaCatalogReader();
+function utcMidnightInDays(days) {
+    const target = new Date(Date.now() + days * 86400000);
+    return new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth(), target.getUTCDate()));
+}
 async function seedClients() {
     const clients = [
         {
@@ -21,12 +27,10 @@ async function seedClients() {
                 {
                     serviceName: "Consulta Cardiológica",
                     professionalEmail: "juan.cardiologo@test.com",
-                    date: new Date(Date.now() + 86400000),
+                    date: utcMidnightInDays(1),
                     startMin: 600,
-                    endMin: 660,
                     status: client_1.AppointmentStatus.CONFIRMED,
                     payment: client_1.PaymentStatus.CONFIRMED,
-                    review: { rating: 5, comment: "Excelente atención!" },
                 },
             ],
         },
@@ -40,9 +44,8 @@ async function seedClients() {
                 {
                     serviceName: "Consulta Pediátrica",
                     professionalEmail: "ana.pediatra@test.com",
-                    date: new Date(Date.now() + 172800000),
+                    date: utcMidnightInDays(2),
                     startMin: 540,
-                    endMin: 585,
                     status: client_1.AppointmentStatus.PENDING,
                     payment: client_1.PaymentStatus.PENDING,
                 },
@@ -50,96 +53,112 @@ async function seedClients() {
         },
     ];
     for (const client of clients) {
-        try {
-            const existingUser = await prisma_1.default.user.findUnique({ where: { email: client.email } });
-            if (existingUser) {
-                console.log(`[SEED] Cliente ya existe: ${client.email} ⚠️`);
-                continue;
-            }
-            const hashedPassword = await bcrypt_1.default.hash(client.password, 10);
-            // Crear usuario y profile del cliente
-            const user = await prisma_1.default.user.create({
-                data: {
+        const hashedPassword = await bcrypt_1.default.hash(client.password, 10);
+        await prisma_1.default.$transaction(async (tx) => {
+            const user = await tx.user.upsert({
+                where: { email: client.email },
+                update: {},
+                create: {
                     email: client.email,
                     password: hashedPassword,
                     role: "CLIENT",
                     isVerified: true,
-                    clientProfile: {
-                        create: {
-                            name: client.name,
-                            lastName: client.lastName,
-                            phone: client.phone,
-                            avatar: media_1.DEFAULT_AVATAR,
-                        },
-                    },
-                    customConfig: {
-                        create: {
-                            theme: "LIGHT",
-                            language: "ES",
-                            layout: "SIDEBAR",
-                            notificationsEnabled: true,
-                        },
-                    },
                 },
-                include: { clientProfile: true }, // 🔹 Importante para usar clientProfile!.id
             });
-            // Crear citas y reviews
+            if (user.role !== "CLIENT") {
+                throw new Error(`[SEED] ${client.email} existe con un rol distinto de CLIENT.`);
+            }
+            const clientProfile = await tx.clientProfile.upsert({
+                where: { userId: user.id },
+                update: {},
+                create: {
+                    userId: user.id,
+                    name: client.name,
+                    lastName: client.lastName,
+                    phone: client.phone,
+                    avatar: media_1.DEFAULT_AVATAR,
+                },
+            });
+            await tx.customConfig.upsert({
+                where: { userId: user.id },
+                update: {},
+                create: {
+                    userId: user.id,
+                    theme: "LIGHT",
+                    language: "ES",
+                    layout: "SIDEBAR",
+                    notificationsEnabled: true,
+                },
+            });
             for (const app of client.appointments) {
-                const professional = await prisma_1.default.professionalProfile.findFirst({
+                const professional = await tx.professionalProfile.findFirst({
                     where: { user: { email: app.professionalEmail } },
                 });
                 if (!professional) {
-                    console.log(`[SEED] Profesional no encontrado: ${app.professionalEmail}`);
-                    continue;
+                    throw new Error(`[SEED] Profesional no encontrado: ${app.professionalEmail}`);
                 }
-                const service = await prisma_1.default.service.findFirst({
+                if (!professional.timeZone) {
+                    throw new Error(`[SEED] El profesional ${app.professionalEmail} no tiene zona horaria IANA.`);
+                }
+                const service = await tx.service.findFirst({
                     where: { name: app.serviceName, profileId: professional.id },
+                    include: { affiliation: { select: { tenantId: true } } },
                 });
                 if (!service) {
-                    console.log(`[SEED] Servicio no encontrado: ${app.serviceName}`);
-                    continue;
+                    throw new Error(`[SEED] Servicio no encontrado: ${app.serviceName}`);
                 }
-                if (!user.clientProfile) {
-                    console.log(`[SEED] Error: clientProfile no creado para ${client.email}`);
-                    continue;
-                }
-                const appointment = await prisma_1.default.appointment.create({
-                    data: {
-                        clientProfileId: user.clientProfile.id,
-                        professionalProfileId: professional.id,
-                        serviceId: service.id,
-                        date: app.date,
-                        startMin: app.startMin,
-                        endMin: app.endMin,
-                        status: app.status,
-                        payment: app.payment,
-                        notes: app.notes ?? null,
+                const appointment = await (0, seed_demo_appointment_1.createOrReuseDemoAppointment)(tx, catalogReader, {
+                    clientProfileId: clientProfile.id,
+                    professional: {
+                        id: professional.id,
+                        name: professional.name,
+                        lastName: professional.lastName,
+                        timeZone: professional.timeZone,
                     },
+                    service: {
+                        id: service.id,
+                        durationMin: service.durationMin,
+                        affiliationTenantId: service.affiliation?.tenantId ?? null,
+                    },
+                    skipIfUnbookable: true,
+                    date: app.date,
+                    startMin: app.startMin,
+                    status: app.status,
+                    payment: app.payment,
+                    notes: app.notes,
                 });
-                if (app.review) {
-                    await prisma_1.default.review.create({
-                        data: {
-                            appointmentId: appointment.id,
-                            rating: app.review.rating,
-                            comment: app.review.comment,
-                        },
-                    });
+                if (!appointment) {
+                    console.warn(`[SEED] Se omitió la cita demo de ${client.email}: el servicio ${service.id} no está reservable en un tenant activo.`);
+                    continue;
                 }
-                // Crear notificación de cita
-                await prisma_1.default.notification.create({
-                    data: {
+                const existingNotification = await tx.notification.findFirst({
+                    where: {
                         userId: user.id,
                         appointmentId: appointment.id,
-                        title: `Nueva cita ${app.status}`,
-                        message: `Tienes una cita con ${professional.name} ${professional.lastName} el ${appointment.date.toLocaleString()}`,
                         type: "APPOINTMENT_CREATED",
                     },
                 });
+                if (!existingNotification) {
+                    if (!appointment.startsAt || !appointment.timeZone) {
+                        throw new Error(`[SEED] La cita ${appointment.id} no tiene instantes temporales autoritativos.`);
+                    }
+                    const appointmentTime = new Intl.DateTimeFormat("es-MX", {
+                        dateStyle: "short",
+                        timeStyle: "short",
+                        timeZone: appointment.timeZone,
+                    }).format(appointment.startsAt);
+                    await tx.notification.create({
+                        data: {
+                            userId: user.id,
+                            appointmentId: appointment.id,
+                            title: `Nueva cita ${appointment.status}`,
+                            message: `Tienes una cita con ${professional.name} ${professional.lastName} el ${appointmentTime}`,
+                            type: "APPOINTMENT_CREATED",
+                        },
+                    });
+                }
             }
-            console.log(`[SEED] Cliente creado con citas y config: ${client.email} ✅`);
-        }
-        catch (error) {
-            console.error(`[SEED] Error creando cliente ${client.email}:`, error);
-        }
+        });
+        console.log(`[SEED] Cliente creado o reparado con citas y config: ${client.email} ✅`);
     }
 }
