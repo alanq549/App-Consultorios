@@ -17,7 +17,7 @@ import {
 import { GuestRetentionRepositoryPort } from "@/modules/appointments/application/ports/guest-retention-repository.port";
 import { ClientProfileLookupPort } from "@/modules/appointments/application/ports/client-profile-lookup.port";
 import { JwtAccessTokenService } from "@/modules/identity/infrastructure/jwt-access-token-service";
-import { AppointmentService } from "@/modules/appointments/appointments.service";
+import { CreateAppointmentUseCase } from "@/modules/appointments/application/use-cases/create-appointment.use-case";
 
 describe("Participante, Idempotencia y Retención Guest — Controller & HTTP Contract (D0-1, D0-2, D0-12)", () => {
   const tokenService = new JwtAccessTokenService();
@@ -29,6 +29,7 @@ describe("Participante, Idempotencia y Retención Guest — Controller & HTTP Co
   let inMemoryIdempotencyDb: Map<string, CommittedIdempotencyRecord>;
   let activeHolds: Set<string>;
   let rateLimiter: RedisDistributedRateLimiter;
+  let authenticatedBookingSpy: ReturnType<typeof vi.fn>;
 
   function generateValidKey(): string {
     return crypto.randomBytes(32).toString("base64url");
@@ -185,6 +186,23 @@ describe("Participante, Idempotencia y Retención Guest — Controller & HTTP Co
       },
     };
 
+    authenticatedBookingSpy = vi.fn(async ({ data }: any) => ({
+      id: 999,
+      date: `${data.date}T00:00:00.000Z`,
+      startMin: data.startMin,
+      endMin: data.startMin + 30,
+      status: "PENDING",
+      service: { id: data.serviceId, name: "S", description: "D", durationMin: 30, price: "100.00" },
+      professional: { id: data.professionalProfileId, name: "P", user: { id: 1, email: "p@t.com" } },
+    }));
+    const createAppointmentUseCase = new CreateAppointmentUseCase(
+      mockClientLookup,
+      dummyTxRunner,
+      { lockForBooking: async () => {} },
+      { book: (input) => authenticatedBookingSpy(input) },
+      { enqueueCreated: async () => {} },
+    );
+
     const createGuestUseCase = new CreateGuestAppointmentUseCase(
       rateLimiter,
       mockIdempotencyRepo,
@@ -215,6 +233,8 @@ describe("Participante, Idempotencia y Retención Guest — Controller & HTTP Co
         }),
       },
       dummyTxRunner,
+      { lockForBooking: async () => {} },
+      { enqueueCreated: async () => {} },
     );
 
     const applyHoldUseCase = new ApplyGuestLegalHoldUseCase(
@@ -232,6 +252,7 @@ describe("Participante, Idempotencia y Retención Guest — Controller & HTTP Co
 
     AppointmentsController.injectDependencies({
       clientProfileLookup: mockClientLookup,
+      createAppointmentUseCase,
       createGuestAppointmentUseCase: createGuestUseCase,
       applyGuestLegalHoldUseCase: applyHoldUseCase,
       releaseGuestLegalHoldUseCase: releaseHoldUseCase,
@@ -268,16 +289,6 @@ describe("Participante, Idempotencia y Retención Guest — Controller & HTTP Co
     });
 
     it("crea la cita del cliente resolviendo el profile del actor y nunca un ID arbitrario del body", async () => {
-      const createSpy = vi.spyOn(AppointmentService, "create").mockResolvedValue({
-        id: 999,
-        date: "2026-12-10T00:00:00.000Z",
-        startMin: 600,
-        endMin: 630,
-        status: "PENDING",
-        service: { id: 2, name: "S", description: "D", durationMin: 30, price: "100.00" },
-        professional: { id: 10, name: "P", user: { id: 1, email: "p@t.com" } },
-      } as any);
-
       const pipeline = createMockPipeline({
         user: { id: authorizedUserId, role: "CLIENT" } as any,
         body: {
@@ -293,10 +304,12 @@ describe("Participante, Idempotencia y Retención Guest — Controller & HTTP Co
       await AppointmentsController.create(pipeline.req, pipeline.res, pipeline.next);
 
       expect(pipeline.getStatus()).toBe(201);
-      // El service DEBE ser llamado con el ID derivado del actor (55), no el del body
-      expect(createSpy).toHaveBeenCalledWith(55, expect.anything(), 1);
-
-      createSpy.mockRestore();
+      // La aplicación deriva el participante del actor y el body no puede elegir otro perfil.
+      expect(authenticatedBookingSpy).toHaveBeenCalledWith(expect.objectContaining({
+        clientProfileId: 55,
+        tenantId: 1,
+        data: expect.not.objectContaining({ clientProfileId: 123456 }),
+      }));
     });
   });
 

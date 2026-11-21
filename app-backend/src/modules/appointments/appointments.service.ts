@@ -31,8 +31,8 @@ import { isAppointmentOverlapViolation } from "./appointment-overlap-error";
 /* import { appointmentQueue } from "./appointment.worker"; */
 import { NotificationService } from "../notifications/notifications.service";
 import type { BookableService, CatalogReader } from "@/modules/catalog";
-import type { AvailabilityQuery, AvailabilitySlot } from "@/modules/scheduling";
-import { isBlockAlignedStart } from "@/modules/scheduling";
+import type { AvailabilityQuery, AvailabilitySlot, BookableSlotValidator } from "@/modules/scheduling";
+import { BookableSlotRejectedError } from "@/modules/scheduling";
 import { tryAppointmentInstants } from "@/shared/time/appointment-datetime";
 import {
   CivilDate,
@@ -43,11 +43,8 @@ import {
   localMinutesOfDay,
   parseCivilDate,
   resolveZonedInstant,
-  toIsoWeekday,
-  tryResolveZonedInstant,
 } from "@/shared/time/zoned-datetime";
 
-const MS_PER_DAY = 86_400_000;
 const MINUTES_PER_HOUR = 60;
 
 /// Cliente transaccional para las reservas. La creación de una cita se ejecuta dentro de una
@@ -70,6 +67,7 @@ export interface AppointmentServiceDependencies {
   /// Proyección de disponibilidad (Misión 4): el cálculo vive en Scheduling —dueño de la agenda y
   /// de la política de slots (D0-4)—; Appointments solo lo expone en su ruta.
   availability: AvailabilityQuery;
+  bookableSlotValidator: BookableSlotValidator;
 }
 
 export class AppointmentService {
@@ -103,163 +101,92 @@ export class AppointmentService {
     return query;
   }
 
-  // Crear cita con clientProfile
+  private static getBookableSlotValidator(): BookableSlotValidator {
+    const validator = AppointmentService.dependencies?.bookableSlotValidator;
+    if (!validator) {
+      throw new Error("[AppointmentService] BookableSlotValidator no ha sido inyectado desde Scheduling.");
+    }
+    return validator;
+  }
+
+  // Booking persistence contract called by CreateAppointmentUseCase inside its UoW.
+  static async createInTransaction(
+    clientProfileId: number,
+    data: CreateAppointmentDTO,
+    tenantId: number,
+    tx: TransactionContext,
+  ): Promise<AppointmentResponseDTO | null> {
+    const catalogReader = AppointmentService.getCatalogReader();
+    const db = extractPrismaClientFromContext(tx) as Db;
+    const service = await catalogReader.getBookableService(
+      data.serviceId,
+      data.professionalProfileId,
+      tenantId,
+      tx,
+    );
+    if (!service) return null;
+
+    const timeZone = await this.resolveProfileTimeZone(db, data.professionalProfileId);
+    const professionalSnapshot = await this.loadProfessionalSnapshot(db, data.professionalProfileId);
+    const snapshot = createAppointmentSnapshot({ service, professional: professionalSnapshot, tenantId });
+    const civil = this.parseCivilDateOrThrow(data.date);
+    const appointmentDate = civilDateToUtcMidnight(civil);
+    const { startMin, endMin, startsAt, endsAt } = this.resolveReservationInstants(civil, data.startMin, service.durationMin, timeZone);
+    if (startsAt <= new Date()) throw new AppError("No puedes crear citas en el pasado", 400);
+
+    try {
+      await AppointmentService.getBookableSlotValidator().validate({
+        professionalProfileId: data.professionalProfileId,
+        civilDate: civil,
+        appointmentDate,
+        timeZone,
+        startMin,
+        startsAt,
+        endsAt,
+      }, tx);
+    } catch (error) {
+      if (error instanceof BookableSlotRejectedError) throw new AppError(error.message, 409);
+      throw error;
+    }
+
+    const participant = AppointmentParticipant.fromClient(clientProfileId);
+    const created = await this.persistAppointment(() => db.appointment.create({
+      data: {
+        clientProfileId: participant.clientProfileId,
+        guestId: null,
+        professionalProfileId: data.professionalProfileId,
+        serviceId: data.serviceId,
+        date: appointmentDate,
+        startMin,
+        endMin,
+        timeZone,
+        startsAt,
+        endsAt,
+        notes: data.notes,
+        ...snapshot,
+        snapshotStatus: "VERIFIED",
+        creationSource: "APPLICATION",
+      },
+      include: {
+        professional: { include: { user: true, specialties: { where: { status: "APPROVED" }, include: { specialty: true } } } },
+        clientProfile: { include: { user: true } },
+      },
+    }));
+    return this.mapToDTO(created, false, service);
+  }
+
+  /** @deprecated Compatibility entry point for existing internal callers; HTTP uses CreateAppointmentUseCase. */
   static async create(
     clientProfileId: number,
     data: CreateAppointmentDTO,
     tenantId: number,
   ): Promise<AppointmentResponseDTO | null> {
-    const catalogReader = AppointmentService.getCatalogReader();
-
-    /// D5: la reserva se ejecuta dentro de una transacción y toma el lock de fila de la oferta
-    /// ANTES de leerla y de insertar la cita. Así queda serializada con la comprobación y mutación
-    /// de términos en Catalog: una reserva concurrente no puede usar una duración leída antes de
-    /// un cambio de términos, ni asociarse a una oferta que se está desactivando.
-    ///
-    /// La lectura reservable se delega a `CatalogReader`: devuelve `null` —y la reserva responde
-    /// 404 uniforme— cuando el profesional no está afiliado ACTIVE al tenant, la oferta es de otro
-    /// profesional, está inactiva o su especialidad fue desactivada (D3/D6).
-    const result = await transactionRunner.run(async (tx) => {
-      const db = extractPrismaClientFromContext(tx) as Db;
-
-      /// D0-9: el lock del perfil se adquiere PRIMERO y luego el de la oferta. Así la reserva queda
-      /// serializada con las mutaciones de agenda (cambio de zona, CRUD de horarios) y no puede usar
-      /// una zona leída antes de un cambio ni colarse entre la validación y la escritura.
+    const appointment = await transactionRunner.run(async (tx) => {
       await lockProfessionalProfileForUpdate(data.professionalProfileId, tx);
       await lockServiceRowForUpdate(data.serviceId, tx);
-
-      const service = await catalogReader.getBookableService(
-        data.serviceId,
-        data.professionalProfileId,
-        tenantId,
-        tx,
-      );
-
-      if (!service) {
-        return null;
-      }
-
-      const timeZone = await this.resolveProfileTimeZone(db, data.professionalProfileId);
-      const professionalSnapshot = await this.loadProfessionalSnapshot(
-        db,
-        data.professionalProfileId,
-      );
-      const snapshot = createAppointmentSnapshot({
-        service,
-        professional: professionalSnapshot,
-        tenantId,
-      });
-
-      const civil = this.parseCivilDateOrThrow(data.date);
-      const appointmentDate = civilDateToUtcMidnight(civil);
-      const { startMin, endMin, startsAt, endsAt } =
-        this.resolveReservationInstants(
-          civil,
-          data.startMin,
-          service.durationMin,
-          timeZone,
-        );
-
-      const now = new Date();
-
-      if (startsAt <= now) {
-        throw new AppError("No puedes crear citas en el pasado", 400);
-      }
-
-      await this.validateSchedule(
-        data.professionalProfileId,
-        civil,
-        timeZone,
-        startMin,
-        startsAt,
-        endsAt,
-        db,
-      );
-
-      await this.validateOverlap(
-        data.professionalProfileId,
-        appointmentDate,
-        startsAt,
-        endsAt,
-        db,
-      );
-
-      /// Misión 5: la oferta ya se resolvió vía `CatalogReader`, por lo que este flujo NO carga la
-      /// relación Prisma `appointment.service`; la respuesta se arma con el snapshot del contrato
-      /// (D7), evitando acoplar Appointments a la tabla de catálogo.
-      ///
-      /// D0-5: la constraint EXCLUDE de la base es la autoridad final; si una escritura concurrente
-      /// se cuela entre `validateOverlap` y el INSERT, se traduce a 409 (no a un 500).
-      // Invariante de dominio D0-1: regla del participante XOR
-      const participant = AppointmentParticipant.fromClient(clientProfileId);
-
-      const created = await this.persistAppointment(() =>
-        db.appointment.create({
-          data: {
-            clientProfileId: participant.clientProfileId,
-            guestId: null,
-            professionalProfileId: data.professionalProfileId,
-            serviceId: data.serviceId,
-            date: appointmentDate,
-            startMin,
-            endMin,
-            /// Snapshot de zona y instantes autoritativos (D0-1): los cambios posteriores de zona
-            /// del profesional no reinterpretan esta cita.
-            timeZone,
-            startsAt,
-            endsAt,
-            notes: data.notes,
-            ...snapshot,
-            snapshotStatus: "VERIFIED",
-            creationSource: "APPLICATION",
-          },
-          include: {
-            professional: {
-              include: {
-                user: true,
-                specialties: {
-                  where: { status: "APPROVED" },
-                  include: { specialty: true },
-                },
-              },
-            },
-            clientProfile: { include: { user: true } },
-          },
-        }),
-      );
-
-      return { appointment: created, service };
+      return this.createInTransaction(clientProfileId, data, tenantId, tx);
     });
-
-    // El profesional no ofrece una oferta reservable en el tenant seleccionado: respuesta
-    // uniforme de no encontrado (no se revela la existencia del perfil ni de la oferta).
-    if (!result) {
-      return null;
-    }
-
-    const { appointment, service } = result;
-
-    /// Best-effort observable: la notificación se ejecuta FUERA de la transacción de persistencia
-    /// (tras el commit) y su fallo NUNCA debe propagarse. La cita ya quedó creada; si devolviéramos
-    /// error al cliente, un reintento podría generar una reserva duplicada.
-    try {
-      if (!appointment.clientProfile) {
-        throw new Error("clientProfile faltante para notificar la cita");
-      }
-
-      await NotificationService.notifyAppointmentCreated(
-        appointment.clientProfile.userId,
-        appointment.professional.userId,
-        appointment.id,
-      );
-    } catch (err) {
-      console.error(
-        `[Appointments] Falló la notificación de creación de la cita ${appointment.id}:`,
-        err,
-      );
-    }
-
-    return this.mapToDTO(appointment, false, service);
+    return appointment;
   }
 
   // Crear cita para guest (reserva interna completa con guestId y endsAt)
@@ -274,17 +201,15 @@ export class AppointmentService {
     endsAt: Date;
   } | null> {
     if (!tx) {
-      return transactionRunner.run((innerTx) =>
-        this.createGuestBooking(professionalProfileId, data, tenantId, innerTx),
-      );
+      return transactionRunner.run(async (innerTx) => {
+        await lockProfessionalProfileForUpdate(professionalProfileId, innerTx);
+        await lockServiceRowForUpdate(data.serviceId, innerTx);
+        return this.createGuestBooking(professionalProfileId, data, tenantId, innerTx);
+      });
     }
 
     const catalogReader = AppointmentService.getCatalogReader();
     const db = extractPrismaClientFromContext(tx) as Db;
-
-    /// D0-9: mismo orden que el flujo regular — lock de perfil primero, luego el de la oferta.
-    await lockProfessionalProfileForUpdate(professionalProfileId, tx);
-    await lockServiceRowForUpdate(data.serviceId, tx);
 
     const service = await catalogReader.getBookableService(
       data.serviceId,
@@ -324,23 +249,20 @@ export class AppointmentService {
       throw new AppError("No puedes crear citas en el pasado", 400);
     }
 
-    await this.validateSchedule(
-      professionalProfileId,
-      civil,
-      timeZone,
-      startMin,
-      startsAt,
-      endsAt,
-      db,
-    );
-
-    await this.validateOverlap(
-      professionalProfileId,
-      appointmentDate,
-      startsAt,
-      endsAt,
-      db,
-    );
+    try {
+      await AppointmentService.getBookableSlotValidator().validate({
+        professionalProfileId,
+        civilDate: civil,
+        appointmentDate,
+        timeZone,
+        startMin,
+        startsAt,
+        endsAt,
+      }, tx);
+    } catch (error) {
+      if (error instanceof BookableSlotRejectedError) throw new AppError(error.message, 409);
+      throw error;
+    }
 
     // D0-2: sin deduplicar por email/nombre — cada reserva guest genera su identidad independiente
     const guest = await db.guestClient.create({
@@ -876,103 +798,6 @@ export class AppointmentService {
     const endsAt = new Date(startsAt.getTime() + durationMin * MINUTES_PER_HOUR * 1000);
     const endMin = localMinutesOfDay(endsAt, timeZone);
     return { startMin, endMin, startsAt, endsAt };
-  }
-
-  /// D0-8: la duración es tiempo transcurrido, por lo que la reserva se valida contra los
-  /// **límites reales** del bloque (instantes), no contra minutos locales nominales. Un bloque cuyo
-  /// límite no es representable de forma única (DST) se considera cerrado ese día.
-  ///
-  /// D0-4/D0-7: además del encaje en los límites, el inicio solicitado debe ser un inicio de slot de
-  /// la agenda —alineado al **inicio del bloque** en pasos de 15 min—, exactamente la convención que
-  /// usa la disponibilidad. Se aplica en la validación de dominio (no solo en el DTO) para que
-  /// ninguna ruta de reserva, incluida la de invitado, entre en una hora que la disponibilidad no
-  /// ofrece.
-  private static async validateSchedule(
-    professionalProfileId: number,
-    civil: CivilDate,
-    timeZone: string,
-    startMin: number,
-    startsAt: Date,
-    endsAt: Date,
-    db: Db = prisma,
-  ) {
-    // D0-2: día de la semana ISO 1=lunes … 7=domingo derivado de la fecha civil.
-    const dayOfWeek = toIsoWeekday(civil);
-    const schedules = await db.schedule.findMany({
-      where: {
-        profileId: professionalProfileId,
-        dayOfWeek,
-        isActive: true,
-      },
-    });
-
-    const startsAtMs = startsAt.getTime();
-    const endsAtMs = endsAt.getTime();
-
-    const fits = schedules.some((schedule) => {
-      const blockStart = tryResolveZonedInstant(civil, schedule.startMin, timeZone);
-      const blockEnd = tryResolveZonedInstant(civil, schedule.endMin, timeZone);
-      if (!blockStart || !blockEnd) return false;
-      return (
-        isBlockAlignedStart(schedule.startMin, startMin) &&
-        startsAtMs >= blockStart.getTime() &&
-        endsAtMs <= blockEnd.getTime()
-      );
-    });
-
-    if (!fits) throw new AppError("Fuera de horario", 409);
-  }
-
-  /// P1: el solapamiento se decide con los **instantes reales** (`startsAt`/`endsAt`), nunca con
-  /// minutos locales: una reserva cuya duración cruza una transición DST no puede colarse junto a
-  /// otra cuyos instantes se solapan. Se consulta una ventana de ±1 día para capturar citas cuya
-  /// fecha civil difiere pero cuyo intervalo real sí solapa (p. ej. cruce de medianoche).
-  ///
-  /// D0-3: la consulta filtra solo por `professionalProfileId` (agenda **global** del perfil), no
-  /// por tenant/afiliación. Dos citas del mismo profesional en clínicas distintas no pueden
-  /// solaparse: el profesional compite por su tiempo globalmente, sin importar el tenant de origen.
-  private static async validateOverlap(
-    professionalProfileId: number,
-    appointmentDate: Date,
-    startsAt: Date,
-    endsAt: Date,
-    db: Db = prisma,
-  ) {
-    const candidates = await db.appointment.findMany({
-      where: {
-        professionalProfileId,
-        date: {
-          gte: new Date(appointmentDate.getTime() - MS_PER_DAY),
-          lte: new Date(appointmentDate.getTime() + MS_PER_DAY),
-        },
-        status: { not: "CANCELLED" },
-      },
-      select: { date: true, startMin: true, endMin: true, startsAt: true, endsAt: true },
-    });
-
-    const startsAtMs = startsAt.getTime();
-    const endsAtMs = endsAt.getTime();
-
-    for (const candidate of candidates) {
-      const instants = tryAppointmentInstants(candidate);
-
-      /// P2: una fila irresoluble no puede datarse y NO se asume libre (fail-closed): se rechaza la
-      /// reserva en lugar de arriesgar un solapamiento real. Requiere resolución manual.
-      if (!instants) {
-        console.warn(
-          `[Appointments] No se pudo datar una cita del profesional ${professionalProfileId}; ` +
-            `se rechaza la reserva para no arriesgar un solapamiento.`,
-        );
-        throw new AppError("Horario ocupado", 409);
-      }
-
-      if (
-        instants.startsAt.getTime() < endsAtMs &&
-        instants.endsAt.getTime() > startsAtMs
-      ) {
-        throw new AppError("Horario ocupado", 409);
-      }
-    }
   }
 
   /// D0-5 (Misión 5): persiste la cita tratando la constraint de exclusión de PostgreSQL como

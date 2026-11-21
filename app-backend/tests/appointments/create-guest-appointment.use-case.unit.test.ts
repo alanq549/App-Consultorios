@@ -47,6 +47,7 @@ describe("Caso de Uso: Crear Cita Guest con Idempotencia (D0-2)", () => {
   const dummyTxRunner: TransactionRunner = {
     run: async <T>(fn: (tx: TransactionContext) => Promise<T>): Promise<T> => fn(dummyTx),
   };
+  const noOutbox = { enqueueCreated: async () => {} };
 
   function createValidKey(): string {
     return crypto.randomBytes(32).toString("base64url");
@@ -59,6 +60,8 @@ describe("Caso de Uso: Crear Cita Guest con Idempotencia (D0-2)", () => {
       { upsertEligibility: async () => {} } as any,
       { book: async () => null },
       dummyTxRunner,
+      { lockForBooking: async () => {} },
+      noOutbox,
     );
 
     await expect(
@@ -78,6 +81,8 @@ describe("Caso de Uso: Crear Cita Guest con Idempotencia (D0-2)", () => {
       { upsertEligibility: async () => {} } as any,
       { book: async () => null },
       dummyTxRunner,
+      { lockForBooking: async () => {} },
+      noOutbox,
     );
 
     await expect(
@@ -97,6 +102,8 @@ describe("Caso de Uso: Crear Cita Guest con Idempotencia (D0-2)", () => {
       { upsertEligibility: async () => {} } as any,
       { book: async () => null },
       dummyTxRunner,
+      { lockForBooking: async () => {} },
+      noOutbox,
     );
 
     await expect(
@@ -110,13 +117,17 @@ describe("Caso de Uso: Crear Cita Guest con Idempotencia (D0-2)", () => {
   });
 
   it("flujo exitoso: adquiere clave, reserva cita, actualiza retención y completa la clave dentro de la misma transacción", async () => {
-    const claimSpy = vi.fn().mockResolvedValue({ outcome: "ACQUIRED", recordId: 123 });
-    const completeKeySpy = vi.fn().mockResolvedValue(undefined);
-    const upsertEligibilitySpy = vi.fn().mockResolvedValue(undefined);
-    const bookSpy = vi.fn().mockResolvedValue({
+    const order: string[] = [];
+    const claimSpy = vi.fn(async () => { order.push("claim"); return { outcome: "ACQUIRED" as const, recordId: 123 }; });
+    const completeKeySpy = vi.fn(async () => { order.push("complete"); });
+    const upsertEligibilitySpy = vi.fn(async () => { order.push("retention"); });
+    const bookSpy = vi.fn(async () => {
+      order.push("book");
+      return {
       appointment: sampleAppointmentDTO,
       guestId: 77,
       endsAt: new Date("2026-12-05T10:30:00.000Z"),
+      };
     });
 
     const useCase = new CreateGuestAppointmentUseCase(
@@ -129,6 +140,15 @@ describe("Caso de Uso: Crear Cita Guest con Idempotencia (D0-2)", () => {
       { upsertEligibility: upsertEligibilitySpy } as any,
       { book: bookSpy },
       dummyTxRunner,
+      { lockForBooking: vi.fn(async (_profileId, _serviceId, tx) => {
+        expect(tx).toBe(dummyTx);
+        order.push("lock-profile-service");
+      }) },
+      { enqueueCreated: vi.fn(async (event, context) => {
+        expect(context).toBe(dummyTx);
+        expect(event).toEqual({ appointmentId: 501, clientUserId: null, professionalUserId: 100 });
+        order.push("outbox");
+      }) },
     );
 
     const result = await useCase.execute({
@@ -148,6 +168,7 @@ describe("Caso de Uso: Crear Cita Guest con Idempotencia (D0-2)", () => {
     expect(bookSpy).toHaveBeenCalledWith(1, sampleData, dummyTx);
     expect(upsertEligibilitySpy).toHaveBeenCalledWith(77, expect.any(Date), dummyTx);
     expect(completeKeySpy).toHaveBeenCalledWith(123, 501, dummyTx);
+    expect(order).toEqual(["claim", "lock-profile-service", "book", "outbox", "retention", "complete"]);
   });
 
   it("si la reserva no procede (booking null), la transacción revierte y no se completa la clave de idempotencia", async () => {
@@ -178,6 +199,8 @@ describe("Caso de Uso: Crear Cita Guest con Idempotencia (D0-2)", () => {
       { upsertEligibility: upsertEligibilitySpy } as any,
       { book: bookSpy },
       rollbackAwareTxRunner,
+      { lockForBooking: async () => {} },
+      noOutbox,
     );
 
     const result = await useCase.execute({
@@ -228,6 +251,8 @@ describe("Caso de Uso: Crear Cita Guest con Idempotencia (D0-2)", () => {
       { upsertEligibility: async () => {} } as any,
       { book: async () => null },
       dummyTxRunner,
+      { lockForBooking: async () => {} },
+      noOutbox,
     );
 
     const result = await useCase.execute({
@@ -267,6 +292,8 @@ describe("Caso de Uso: Crear Cita Guest con Idempotencia (D0-2)", () => {
       { upsertEligibility: async () => {} } as any,
       { book: async () => null },
       dummyTxRunner,
+      { lockForBooking: async () => {} },
+      noOutbox,
     );
 
     await expect(
@@ -302,6 +329,8 @@ describe("Caso de Uso: Crear Cita Guest con Idempotencia (D0-2)", () => {
       { upsertEligibility: async () => {} } as any,
       { book: async () => null },
       dummyTxRunner,
+      { lockForBooking: async () => {} },
+      noOutbox,
     );
 
     await expect(

@@ -24,6 +24,7 @@ import {
   DeactivateScheduleUseCase,
   GetAvailabilityUseCase,
   UpdateScheduleUseCase,
+  ValidateBookableSlotUseCase,
 } from "@/modules/scheduling";
 import { PrismaActiveAppointmentReader } from "@/modules/scheduling/infrastructure/prisma/prisma-active-appointment-reader";
 import { PrismaProfessionalProfileLocator } from "@/modules/scheduling/infrastructure/prisma/prisma-professional-profile-locator";
@@ -101,14 +102,17 @@ describe("Integración Scheduling: serialización de gestión de horarios por el
     // ensamblan aquí los adaptadores Prisma como lo hace el composition root para no depender de
     // `app.wiring.ts`.
     const catalogReader = new PrismaCatalogReader();
+    const schedules = new PrismaScheduleReader();
+    const appointments = new PrismaActiveAppointmentReader();
     AppointmentService.injectDependencies({
       catalogReader,
       availability: new GetAvailabilityUseCase({
         catalogReader,
         timeZones: new PrismaProfessionalTimeZoneReader(),
-        schedules: new PrismaScheduleReader(),
-        appointments: new PrismaActiveAppointmentReader(),
+        schedules,
+        appointments,
       }),
+      bookableSlotValidator: new ValidateBookableSlotUseCase(schedules, appointments),
     });
 
     // Calienta la conexión a Neon (el endpoint puede estar suspendido en el primer intento).

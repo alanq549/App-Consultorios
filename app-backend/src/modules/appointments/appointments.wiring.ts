@@ -4,13 +4,16 @@ import { PrismaGuestRetentionRepository } from "./infrastructure/prisma/prisma-g
 import { RedisDistributedRateLimiter } from "./infrastructure/rate-limiter/redis-distributed-rate-limiter";
 import { PlatformRetentionAuthorization } from "./infrastructure/auth/platform-retention-authorization";
 import { CreateGuestAppointmentUseCase } from "./application/use-cases/guest/create-guest-appointment.use-case";
+import { CreateAppointmentUseCase } from "./application/use-cases/create-appointment.use-case";
 import { ApplyGuestLegalHoldUseCase } from "./application/use-cases/retention/apply-guest-legal-hold.use-case";
 import { ReleaseGuestLegalHoldUseCase } from "./application/use-cases/retention/release-guest-legal-hold.use-case";
 import { RetryGuestRetentionJobUseCase } from "./application/use-cases/retention/retry-guest-retention-job.use-case";
 import { ProcessGuestRetentionBatchUseCase } from "./application/use-cases/retention/process-guest-retention-batch.use-case";
 import { AppointmentsController } from "./appointments.controller";
 import { AppointmentService } from "./appointments.service";
-import { PrismaTransactionRunner } from "@/shared/database/prisma-transaction-context";
+import { PrismaAppointmentUnitOfWork } from "./infrastructure/prisma/prisma-appointment-unit-of-work";
+import { PrismaReservationLock } from "./infrastructure/prisma/prisma-reservation-lock";
+import { PrismaAppointmentOutbox } from "./infrastructure/prisma/prisma-appointment-outbox";
 import type IORedis from "ioredis";
 
 export interface AppointmentsCompositionRootOptions {
@@ -30,6 +33,20 @@ export function createAppointmentsCompositionRoot(
   });
   const retentionAuth = new PlatformRetentionAuthorization();
 
+  const appointmentUnitOfWork = new PrismaAppointmentUnitOfWork();
+  const reservationLock = new PrismaReservationLock();
+  const appointmentOutbox = new PrismaAppointmentOutbox();
+  const createAppointmentUseCase = new CreateAppointmentUseCase(
+    clientProfileLookup,
+    appointmentUnitOfWork,
+    reservationLock,
+    {
+      book: ({ clientProfileId, tenantId, data, tx }) =>
+        AppointmentService.createInTransaction(clientProfileId, data, tenantId, tx),
+    },
+    appointmentOutbox,
+  );
+
   const createGuestAppointmentUseCase = new CreateGuestAppointmentUseCase(
     rateLimiter,
     idempotencyRepo,
@@ -44,7 +61,9 @@ export function createAppointmentsCompositionRoot(
         );
       },
     },
-    new PrismaTransactionRunner(),
+    appointmentUnitOfWork,
+    reservationLock,
+    appointmentOutbox,
   );
 
   const applyGuestLegalHoldUseCase = new ApplyGuestLegalHoldUseCase(
@@ -64,6 +83,7 @@ export function createAppointmentsCompositionRoot(
 
   AppointmentsController.injectDependencies({
     clientProfileLookup,
+    createAppointmentUseCase,
     createGuestAppointmentUseCase,
     applyGuestLegalHoldUseCase,
     releaseGuestLegalHoldUseCase,
@@ -76,11 +96,19 @@ export function createAppointmentsCompositionRoot(
     guestRetentionRepo,
     rateLimiter,
     retentionAuth,
+    appointmentUnitOfWork,
+    reservationLock,
+    appointmentOutbox,
+    createAppointmentUseCase,
     createGuestAppointmentUseCase,
     applyGuestLegalHoldUseCase,
     releaseGuestLegalHoldUseCase,
     retryGuestRetentionJobUseCase,
     processGuestRetentionBatchUseCase,
+    processAppointmentOutboxBatch: async (batchSize = 50) => {
+      const { processAppointmentOutboxBatch } = await import("./appointment-outbox-worker");
+      return processAppointmentOutboxBatch(batchSize);
+    },
   };
 }
 

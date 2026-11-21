@@ -16,6 +16,8 @@ export {
 export type { WeeklyScheduleBlock } from "./domain/schedule-block";
 
 export type { ScheduleReader } from "./application/ports/schedule-reader.port";
+export type { BookableSlotValidator, BookableSlotInput } from "./application/ports/bookable-slot-validator.port";
+export { ValidateBookableSlotUseCase, BookableSlotRejectedError } from "./application/use-cases/validate-bookable-slot.use-case";
 
 export type {
   ScheduleRepository,

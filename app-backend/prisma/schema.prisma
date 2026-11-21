@@ -556,6 +556,18 @@ model Notification {
   @@index([userId, isRead])
 }
 
+/// Durable domain events emitted by appointment transactions and consumed asynchronously.
+model AppointmentOutboxEvent {
+  id          Int       @id @default(autoincrement())
+  eventType   String
+  payload     Json
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  processedAt DateTime? @db.Timestamptz(3)
+  attempts    Int       @default(0)
+
+  @@index([processedAt, createdAt, id])
+}
+
 ////////////////////
 /// CONFIG ///
 ////////////////////

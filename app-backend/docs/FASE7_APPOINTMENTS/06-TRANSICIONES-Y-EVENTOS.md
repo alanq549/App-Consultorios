@@ -1,5 +1,9 @@
 # Misión 5 — Transiciones, worker y eventos
 
+## Estado
+
+**`IN PROGRESS` (2026-11-20).** Misión 4 recibió veredicto de code review aprobado y quedó cerrada. Misión 5 queda habilitada; no cerrarla ni iniciar Misión 6 hasta completar su aceptación y recibir su propio veredicto de code review.
+
 ## Objetivo
 
 Usar los mismos casos de uso y reglas para comandos HTTP y transiciones automáticas.

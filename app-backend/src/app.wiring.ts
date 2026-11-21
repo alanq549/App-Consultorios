@@ -145,6 +145,7 @@ AuthService.injectDependencies({ catalogTaxonomy: catalogTaxonomyService });
 AppointmentService.injectDependencies({
   catalogReader: catalogContainer.catalogReader,
   availability: schedulingContainer.getAvailability,
+  bookableSlotValidator: schedulingContainer.validateBookableSlot,
 });
 
 // Cliente Redis distribuido para rate limiting y colas de citas (D0-2)

@@ -78,8 +78,10 @@ export class PrismaActiveAppointmentReader implements ActiveAppointmentReader {
     profileId: number,
     from: Date,
     to: Date,
+    tx?: TransactionContext,
   ): Promise<ActiveAppointmentView[]> {
-    return this.prisma.appointment.findMany({
+    const db = tx ? extractPrismaClientFromContext(tx) : this.prisma;
+    return db.appointment.findMany({
       where: {
         professionalProfileId: profileId,
         date: { gte: from, lte: to },

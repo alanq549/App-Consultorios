@@ -6,6 +6,8 @@ import { createPrismaTransactionContext, extractPrismaClientFromContext } from "
 import { PrismaGuestRetentionRepository } from "@/modules/appointments/infrastructure/prisma/prisma-guest-retention-repository";
 import { CreateGuestAppointmentUseCase } from "@/modules/appointments/application/use-cases/guest/create-guest-appointment.use-case";
 import { PrismaTransactionRunner } from "@/shared/database/prisma-transaction-context";
+import { PrismaReservationLock } from "@/modules/appointments/infrastructure/prisma/prisma-reservation-lock";
+import { PrismaAppointmentOutbox } from "@/modules/appointments/infrastructure/prisma/prisma-appointment-outbox";
 import { validateIdempotencyKey } from "@/modules/appointments/application/use-cases/idempotency/idempotency-key-validator";
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL_PSG;
@@ -57,7 +59,14 @@ describe.skipIf(process.env.RUN_POSTGRES_INTEGRATION !== "1")("Guest idempotency
   });
   afterAll(async () => {
     if (safeDatabaseValidated) {
-      if (appointmentIds.length) await testPrisma.appointment.deleteMany({ where: { id: { in: appointmentIds } } });
+      if (appointmentIds.length) {
+        for (const appointmentId of appointmentIds) {
+          await testPrisma.appointmentOutboxEvent.deleteMany({
+            where: { payload: { path: ["appointmentId"], equals: appointmentId } },
+          });
+        }
+        await testPrisma.appointment.deleteMany({ where: { id: { in: appointmentIds } } });
+      }
       if (idempotencyRecords.length) {
         await testPrisma.guestIdempotencyRecord.deleteMany({
           where: { tenantId, OR: idempotencyRecords.map((record) => ({ operation: record.operation, keyHash: record.keyHash })) },
@@ -107,6 +116,8 @@ describe.skipIf(process.env.RUN_POSTGRES_INTEGRATION !== "1")("Guest idempotency
       {} as never,
       { book: async () => null },
       new PrismaTransactionRunner(testPrisma),
+      { lockForBooking: async () => {} },
+      new PrismaAppointmentOutbox(),
     );
     const result = await useCase.execute({
       tenantId,
@@ -155,6 +166,8 @@ describe.skipIf(process.env.RUN_POSTGRES_INTEGRATION !== "1")("Guest idempotency
         },
       },
       new PrismaTransactionRunner(testPrisma),
+      new PrismaReservationLock(),
+      new PrismaAppointmentOutbox(),
     );
     const request = { tenantId, ip: "integration", idempotencyKeyHeader: flowKey, data: { professionalProfileId: profile.id, serviceId: service.id, date: "2026-12-01", startMin: 600, guestName: "Integration Guest", guestEmail: "guest-flow@test.invalid" } };
     const [first, second] = await Promise.all([bookingUseCase.execute(request), bookingUseCase.execute(request)]);

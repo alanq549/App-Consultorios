@@ -46,6 +46,11 @@ console.log("🟢 Worker de citas iniciado, escuchando jobs...");
 // tenant por defecto. La lógica vive en `processAppointmentLifecycle` para poder probarse.
 cron.schedule("* * * * *", async () => {
   try {
+    const outboxEvents = await appointmentsContainer.processAppointmentOutboxBatch(50);
+    if (outboxEvents > 0) {
+      console.log(`[Worker] Eventos outbox de citas procesados: ${outboxEvents}`);
+    }
+
     const changes = await processAppointmentLifecycle()
 
     if (changes > 0) {

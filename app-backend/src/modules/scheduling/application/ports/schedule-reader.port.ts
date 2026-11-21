@@ -6,6 +6,7 @@
 /// la persistencia permanece tenant-neutral y la capa de aplicación decide la visibilidad.
 
 import type { WeeklyScheduleBlock } from "../../domain/schedule-block";
+import type { TransactionContext } from "@/shared/types/transaction-context";
 
 export interface ScheduleReader {
   /**
@@ -14,5 +15,5 @@ export interface ScheduleReader {
    * @param profileId - Perfil profesional propietario de la agenda.
    * @returns Los bloques activos del perfil.
    */
-  listActiveBlocks(profileId: number): Promise<WeeklyScheduleBlock[]>;
+  listActiveBlocks(profileId: number, tx?: TransactionContext): Promise<WeeklyScheduleBlock[]>;
 }

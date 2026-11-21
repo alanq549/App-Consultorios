@@ -22,7 +22,7 @@ import { AppError } from "@/shared/errors/AppError";
 import { AppointmentService } from "@/modules/appointments/appointments.service";
 import { isAppointmentOverlapViolation } from "@/modules/appointments/appointment-overlap-error";
 import { PrismaCatalogReader } from "@/modules/catalog/infrastructure/prisma/prisma-catalog-reader";
-import { GetAvailabilityUseCase } from "@/modules/scheduling";
+import { GetAvailabilityUseCase, ValidateBookableSlotUseCase } from "@/modules/scheduling";
 import { PrismaActiveAppointmentReader } from "@/modules/scheduling/infrastructure/prisma/prisma-active-appointment-reader";
 import { PrismaProfessionalTimeZoneReader } from "@/modules/scheduling/infrastructure/prisma/prisma-professional-time-zone-reader";
 import { PrismaScheduleReader } from "@/modules/scheduling/infrastructure/prisma/prisma-schedule-reader";
@@ -134,14 +134,17 @@ describe("Concurrencia de reserva — constraint EXCLUDE por profesional (Misió
     // Appointments consumen `CatalogReader` y la proyección de disponibilidad; se ensamblan los
     // adaptadores Prisma como lo hace el composition root.
     const catalogReader = new PrismaCatalogReader();
+    const schedules = new PrismaScheduleReader();
+    const appointments = new PrismaActiveAppointmentReader();
     AppointmentService.injectDependencies({
       catalogReader,
       availability: new GetAvailabilityUseCase({
         catalogReader,
         timeZones: new PrismaProfessionalTimeZoneReader(),
-        schedules: new PrismaScheduleReader(),
-        appointments: new PrismaActiveAppointmentReader(),
+        schedules,
+        appointments,
       }),
+      bookableSlotValidator: new ValidateBookableSlotUseCase(schedules, appointments),
     });
 
     // Calienta la conexión a Neon: la primera invocación puede fallar si el endpoint está suspendido.

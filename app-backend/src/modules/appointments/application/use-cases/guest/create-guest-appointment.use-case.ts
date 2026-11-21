@@ -14,6 +14,8 @@ import {
 import { calculateGuestEligibility } from "@/modules/appointments/domain/guest-retention";
 import { CreateGuestAppointmentDTO, AppointmentResponseDTO } from "@/modules/appointments/appointments.dto";
 import { TransactionContext, TransactionRunner } from "@/shared/types/transaction-context";
+import type { ReservationLockPort } from "../../ports/reservation-lock.port";
+import type { AppointmentOutboxPort } from "../../ports/appointment-outbox.port";
 
 export interface CreateGuestAppointmentInput {
   tenantId: number;
@@ -48,6 +50,8 @@ export class CreateGuestAppointmentUseCase {
     private readonly guestRetentionRepo: GuestRetentionRepositoryPort,
     private readonly bookingDelegate: GuestBookingDelegate,
     private readonly transactionRunner: TransactionRunner,
+    private readonly reservationLocks: ReservationLockPort,
+    private readonly outbox: AppointmentOutboxPort,
   ) {}
 
   async execute(input: CreateGuestAppointmentInput): Promise<CreateGuestAppointmentResult | null> {
@@ -113,6 +117,9 @@ export class CreateGuestAppointmentUseCase {
           return { outcome: "CONFLICT" };
         }
 
+        // Lock profile before Catalog service before either aggregate is read by the booking port.
+        await this.reservationLocks.lockForBooking(data.professionalProfileId, data.serviceId, tx);
+
         const bookingResult = await this.bookingDelegate.book(tenantId, data, tx);
         if (!bookingResult) {
           // Si el booking no procede (ej. 404 perfil/oferta inválida), forzar rollback
@@ -121,6 +128,11 @@ export class CreateGuestAppointmentUseCase {
         }
 
         const { appointment, guestId, endsAt } = bookingResult;
+        await this.outbox.enqueueCreated({
+          appointmentId: appointment.id,
+          clientUserId: null,
+          professionalUserId: appointment.professional.user.id,
+        }, tx);
         const eligibleAt = calculateGuestEligibility(endsAt);
         await this.guestRetentionRepo.upsertEligibility(guestId, eligibleAt, tx);
         await this.idempotencyRepo.completeKey(claimResult.recordId, appointment.id, tx);

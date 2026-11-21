@@ -18,16 +18,19 @@ import { CreateGuestAppointmentUseCase } from "./application/use-cases/guest/cre
 import { ApplyGuestLegalHoldUseCase } from "./application/use-cases/retention/apply-guest-legal-hold.use-case";
 import { ReleaseGuestLegalHoldUseCase } from "./application/use-cases/retention/release-guest-legal-hold.use-case";
 import { RetryGuestRetentionJobUseCase } from "./application/use-cases/retention/retry-guest-retention-job.use-case";
-import { ClientProfileNotFoundError } from "./domain/appointment-errors";
+import { CreateAppointmentUseCase } from "./application/use-cases/create-appointment.use-case";
 import { PrismaClientProfileLookup } from "./infrastructure/prisma/prisma-client-profile-lookup";
+import { PrismaAppointmentUnitOfWork } from "./infrastructure/prisma/prisma-appointment-unit-of-work";
+import { PrismaReservationLock } from "./infrastructure/prisma/prisma-reservation-lock";
 import { PrismaIdempotencyRepository } from "./infrastructure/prisma/prisma-idempotency-repository";
 import { PrismaGuestRetentionRepository } from "./infrastructure/prisma/prisma-guest-retention-repository";
 import { RedisDistributedRateLimiter } from "./infrastructure/rate-limiter/redis-distributed-rate-limiter";
 import { PlatformRetentionAuthorization } from "./infrastructure/auth/platform-retention-authorization";
-import { PrismaTransactionRunner } from "@/shared/database/prisma-transaction-context";
+import { PrismaAppointmentOutbox } from "./infrastructure/prisma/prisma-appointment-outbox";
 
 export interface AppointmentsControllerDependencies {
   clientProfileLookup: ClientProfileLookupPort;
+  createAppointmentUseCase?: CreateAppointmentUseCase;
   createGuestAppointmentUseCase: CreateGuestAppointmentUseCase;
   applyGuestLegalHoldUseCase?: ApplyGuestLegalHoldUseCase;
   releaseGuestLegalHoldUseCase?: ReleaseGuestLegalHoldUseCase;
@@ -41,19 +44,6 @@ export class AppointmentsController {
     this.dependencies = deps;
   }
 
-  private static getClientProfileLookup(): ClientProfileLookupPort {
-    if (!this.dependencies?.clientProfileLookup) {
-      this.dependencies = {
-        ...this.dependencies,
-        clientProfileLookup: new PrismaClientProfileLookup(),
-        createGuestAppointmentUseCase:
-          this.dependencies?.createGuestAppointmentUseCase ??
-          AppointmentsController.createDefaultGuestUseCase(),
-      };
-    }
-    return this.dependencies.clientProfileLookup;
-  }
-
   private static getCreateGuestUseCase(): CreateGuestAppointmentUseCase {
     if (!this.dependencies?.createGuestAppointmentUseCase) {
       this.dependencies = {
@@ -64,6 +54,18 @@ export class AppointmentsController {
       };
     }
     return this.dependencies.createGuestAppointmentUseCase;
+  }
+
+  private static getCreateAppointmentUseCase(): CreateAppointmentUseCase {
+    if (!this.dependencies?.createAppointmentUseCase) {
+      this.dependencies = {
+        ...this.dependencies,
+        clientProfileLookup: this.dependencies?.clientProfileLookup ?? new PrismaClientProfileLookup(),
+        createGuestAppointmentUseCase: this.dependencies?.createGuestAppointmentUseCase ?? AppointmentsController.createDefaultGuestUseCase(),
+        createAppointmentUseCase: AppointmentsController.createDefaultAppointmentUseCase(),
+      };
+    }
+    return this.dependencies!.createAppointmentUseCase!;
   }
 
   private static getApplyLegalHoldUseCase(): ApplyGuestLegalHoldUseCase {
@@ -112,32 +114,38 @@ export class AppointmentsController {
           );
         },
       },
-      new PrismaTransactionRunner(),
+      new PrismaAppointmentUnitOfWork(),
+      new PrismaReservationLock(),
+      new PrismaAppointmentOutbox(),
+    );
+  }
+
+  private static createDefaultAppointmentUseCase(): CreateAppointmentUseCase {
+    // Production wiring normally injects the use case. Kept as a safe composition fallback for
+    // isolated controller consumers; it still uses the canonical UoW and lock adapters.
+    return new CreateAppointmentUseCase(
+      new PrismaClientProfileLookup(),
+      new PrismaAppointmentUnitOfWork(),
+      new PrismaReservationLock(),
+      { book: ({ clientProfileId, tenantId, data, tx }) => AppointmentService.createInTransaction(clientProfileId, data, tenantId, tx) },
+      new PrismaAppointmentOutbox(),
     );
   }
 
   // Crear una cita autenticada (cliente)
   static async create(req: Request, res: Response, next: NextFunction) {
     try {
-      // 1️⃣ Obtener el profile real del usuario mediante el puerto (controller no consulta Prisma)
-      const lookup = AppointmentsController.getClientProfileLookup();
-      const clientProfileId = await lookup.findProfileIdByUserId(req.user!.id);
-
-      if (!clientProfileId) {
-        throw new ClientProfileNotFoundError("Perfil de cliente no existe");
-      }
-
       const tenantId = res.locals.tenantId as number;
 
       // 2️⃣ Validar + tipar con Zod
       const data = CreateAppointmentSchema.parse(req.body);
 
       // 3️⃣ Crear la cita
-      const appointment = await AppointmentService.create(
-        clientProfileId,
-        data,
+      const appointment = await AppointmentsController.getCreateAppointmentUseCase().execute({
+        actorUserId: req.user!.id,
         tenantId,
-      );
+        data,
+      });
 
       // Recurso de reserva no encontrado: respuesta uniforme (D0-2) sin revelar cuál recurso falta.
       if (appointment === null) {

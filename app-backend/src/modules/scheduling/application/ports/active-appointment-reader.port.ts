@@ -41,5 +41,6 @@ export interface ActiveAppointmentReader {
     profileId: number,
     from: Date,
     to: Date,
+    tx?: TransactionContext,
   ): Promise<ActiveAppointmentView[]>;
 }

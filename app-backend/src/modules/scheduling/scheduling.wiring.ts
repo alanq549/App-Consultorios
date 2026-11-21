@@ -18,6 +18,7 @@ import { CreateScheduleUseCase } from "./application/use-cases/create-schedule.u
 import { UpdateScheduleUseCase } from "./application/use-cases/update-schedule.use-case";
 import { DeactivateScheduleUseCase } from "./application/use-cases/deactivate-schedule.use-case";
 import { GetAvailabilityUseCase } from "./application/use-cases/get-availability.use-case";
+import { ValidateBookableSlotUseCase } from "./application/use-cases/validate-bookable-slot.use-case";
 import { ScheduleController } from "./http/schedule.controller";
 import { createScheduleRouter } from "./http/schedule.routes";
 
@@ -61,6 +62,7 @@ export function createSchedulingCompositionRoot(deps: SchedulingDependencies) {
     schedules: scheduleReader,
     appointments: activeAppointments,
   });
+  const validateBookableSlotUseCase = new ValidateBookableSlotUseCase(scheduleReader, activeAppointments);
 
   // HTTP
   const scheduleController = new ScheduleController({
@@ -74,12 +76,14 @@ export function createSchedulingCompositionRoot(deps: SchedulingDependencies) {
   return {
     scheduleRouter,
     getAvailability: getAvailabilityUseCase,
+    validateBookableSlot: validateBookableSlotUseCase,
     useCases: {
       getPublicScheduleUseCase,
       createScheduleUseCase,
       updateScheduleUseCase,
       deactivateScheduleUseCase,
       getAvailabilityUseCase,
+      validateBookableSlotUseCase,
     },
   };
 }

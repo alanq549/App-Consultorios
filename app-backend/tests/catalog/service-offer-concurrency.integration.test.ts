@@ -19,7 +19,7 @@ import { PrismaSpecialtyRepository } from "@/modules/catalog/infrastructure/pris
 import { PrismaProfessionalSpecialtyRepository } from "@/modules/catalog/infrastructure/prisma/prisma-professional-specialty-repository";
 import { PrismaProfessionalTenantContext } from "@/modules/profiles/infrastructure/prisma/prisma-professional-tenant-context";
 import { PrismaCatalogReader } from "@/modules/catalog/infrastructure/prisma/prisma-catalog-reader";
-import { GetAvailabilityUseCase } from "@/modules/scheduling";
+import { GetAvailabilityUseCase, ValidateBookableSlotUseCase } from "@/modules/scheduling";
 import { PrismaActiveAppointmentReader } from "@/modules/scheduling/infrastructure/prisma/prisma-active-appointment-reader";
 import { PrismaProfessionalTimeZoneReader } from "@/modules/scheduling/infrastructure/prisma/prisma-professional-time-zone-reader";
 import { PrismaScheduleReader } from "@/modules/scheduling/infrastructure/prisma/prisma-schedule-reader";
@@ -81,14 +81,17 @@ describe("Integración Catalog–Appointments: serialización D5 de la oferta ba
     // adaptador Prisma como lo hace el composition root, para no depender de `app.wiring.ts`. La
     // proyección de disponibilidad (Misión 4) se ensambla con los mismos adaptadores.
     const catalogReader = new PrismaCatalogReader();
+    const schedules = new PrismaScheduleReader();
+    const appointments = new PrismaActiveAppointmentReader();
     AppointmentService.injectDependencies({
       catalogReader,
       availability: new GetAvailabilityUseCase({
         catalogReader,
         timeZones: new PrismaProfessionalTimeZoneReader(),
-        schedules: new PrismaScheduleReader(),
-        appointments: new PrismaActiveAppointmentReader(),
+        schedules,
+        appointments,
       }),
+      bookableSlotValidator: new ValidateBookableSlotUseCase(schedules, appointments),
     });
 
     // Calienta la conexión a Neon: la primera invocación puede fallar si el endpoint está
