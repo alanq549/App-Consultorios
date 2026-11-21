@@ -37,17 +37,19 @@ describe.skipIf(process.env.RUN_POSTGRES_INTEGRATION !== "1")(
     it("persists the event with its transaction and rolls it back when the booking transaction fails", async () => {
       const repo = new PrismaAppointmentOutbox();
       const runner = new PrismaTransactionRunner(testPrisma);
-      const appointmentId = Date.now();
+      const appointmentId = Math.floor(Math.random() * 1_000_000_000) + 1;
       createdAppointmentIds.push(appointmentId);
 
-      await runner.run((tx) => repo.enqueueCreated({
-        appointmentId,
-        clientUserId: 21,
-        professionalUserId: 34,
+      await runner.run((tx) => repo.enqueue({
+        aggregateId: appointmentId,
+        aggregateVersion: 1,
+        eventOrdinal: 0,
+        eventType: "APPOINTMENT_CREATED",
+        payload: { appointmentId, clientUserId: 21, professionalUserId: 34 },
       }, tx));
 
       const committed = await testPrisma.appointmentOutboxEvent.findFirst({
-        where: { payload: { path: ["appointmentId"], equals: appointmentId } },
+        where: { aggregateId: appointmentId },
       });
       expect(committed).toMatchObject({
         eventType: "APPOINTMENT_CREATED",
@@ -58,16 +60,18 @@ describe.skipIf(process.env.RUN_POSTGRES_INTEGRATION !== "1")(
       const rolledBackId = appointmentId + 1;
       createdAppointmentIds.push(rolledBackId);
       await expect(runner.run(async (tx) => {
-        await repo.enqueueCreated({
-          appointmentId: rolledBackId,
-          clientUserId: null,
-          professionalUserId: 34,
+        await repo.enqueue({
+          aggregateId: rolledBackId,
+          aggregateVersion: 1,
+          eventOrdinal: 0,
+          eventType: "APPOINTMENT_CREATED",
+          payload: { appointmentId: rolledBackId, clientUserId: null, professionalUserId: 34 },
         }, tx);
         throw new Error("force rollback");
       })).rejects.toThrow("force rollback");
 
       const rolledBack = await testPrisma.appointmentOutboxEvent.findFirst({
-        where: { payload: { path: ["appointmentId"], equals: rolledBackId } },
+        where: { aggregateId: rolledBackId },
       });
       expect(rolledBack).toBeNull();
     });

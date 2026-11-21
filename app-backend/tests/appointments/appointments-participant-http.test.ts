@@ -200,7 +200,7 @@ describe("Participante, Idempotencia y Retención Guest — Controller & HTTP Co
       dummyTxRunner,
       { lockForBooking: async () => {} },
       { book: (input) => authenticatedBookingSpy(input) },
-      { enqueueCreated: async () => {} },
+      { enqueueCreated: async () => {}, enqueue: async () => {} },
     );
 
     const createGuestUseCase = new CreateGuestAppointmentUseCase(
@@ -234,7 +234,7 @@ describe("Participante, Idempotencia y Retención Guest — Controller & HTTP Co
       },
       dummyTxRunner,
       { lockForBooking: async () => {} },
-      { enqueueCreated: async () => {} },
+      { enqueueCreated: async () => {}, enqueue: async () => {} },
     );
 
     const applyHoldUseCase = new ApplyGuestLegalHoldUseCase(

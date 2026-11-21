@@ -2,7 +2,16 @@
 
 ## Estado
 
-**`IN PROGRESS` (2026-11-20).** Misión 4 recibió veredicto de code review aprobado y quedó cerrada. Misión 5 queda habilitada; no cerrarla ni iniciar Misión 6 hasta completar su aceptación y recibir su propio veredicto de code review.
+**`CLOSED / CODE REVIEW APPROVED` (2026-11-20).** Veredicto del reviewer: “Misión 5 aprobada; no encontré hallazgos bloqueantes”. Se cierra tras la implementación y validación PostgreSQL/Redis registradas abajo. Misión 6 queda habilitada.
+
+### Evidencia actual de implementación
+
+- La migración `20261120140000_appointment_outbox_delivery_contract` se aplicó a la base aislada `appointments_test` tras validar host y nombre. Se corrigió el nombre de un índice que PostgreSQL truncaba y colisionaba.
+- La integración dirigida M5 ejecutó PostgreSQL y Redis Upstash reales: reserva/rollback, transiciones HTTP concurrentes por actor, dos dispatchers, retry y `OutboxAttempt`, publicación Redis con `eventId` estable, takeover/fencing, renovación de lease, orden ordinal/versionado, bloqueo por DLQ/redrive, alerta, límite de redrive, deduplicación de notificaciones y purga de retención. Estas ejecuciones dirigidas pasaron; los casos operativos requieren `RUN_POSTGRES_INTEGRATION=1` y `RUN_OUTBOX_INTEGRATION=1`.
+- La suite completa pasó 780 pruebas y omitió 22 por flags de integración; después se añadieron dos casos dirigidos más (rollback HTTP/outbox y renovación de lease), que también pasaron. Build pasó tras la última modificación de producción.
+- El redrive se limita a usuarios `ADMIN` tanto en la ruta HTTP como en el caso de uso; `KEEP_DEAD` y `REQUEST_POLICY_CHANGE` generan auditoría y no saltan el máximo aprobado.
+
+**Estado de salida:** implementación, validación local y code review aprobados. Misión 5 está cerrada; Misión 6 queda habilitada.
 
 ## Objetivo
 

@@ -481,6 +481,7 @@ model Appointment {
   affiliationIdSnapshot         Int?
   snapshotStatus                AppointmentSnapshotStatus @default(LEGACY_UNVERIFIED)
   creationSource                AppointmentCreationSource  @default(LEGACY_UNKNOWN)
+  lifecycleVersion              Int                        @default(1)
   notes                 String?
   createdAt             DateTime          @default(now())
   updatedAt             DateTime          @updatedAt
@@ -549,23 +550,78 @@ model Notification {
   message       String
   isRead        Boolean          @default(false)
   createdAt     DateTime         @default(now())
+  sourceEventId String?          @db.Uuid
 
   user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   appointment Appointment? @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
 
   @@index([userId, isRead])
+  @@unique([sourceEventId, userId])
 }
 
 /// Durable domain events emitted by appointment transactions and consumed asynchronously.
 model AppointmentOutboxEvent {
-  id          Int       @id @default(autoincrement())
-  eventType   String
-  payload     Json
-  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
-  processedAt DateTime? @db.Timestamptz(3)
-  attempts    Int       @default(0)
+  id                 Int                     @id @default(autoincrement())
+  eventId            String                  @unique @default(uuid()) @db.Uuid
+  aggregateId        Int
+  aggregateVersion   Int
+  eventOrdinal       Int                     @default(0)
+  eventType          String
+  payload            Json
+  status             AppointmentOutboxStatus @default(PENDING)
+  createdAt          DateTime                @default(now()) @db.Timestamptz(3)
+  attemptCount       Int                     @default(0)
+  totalAttemptCount  Int                     @default(0)
+  deliveryGeneration Int                     @default(0)
+  redriveCount       Int                     @default(0)
+  nextAttemptAt      DateTime                @default(now()) @db.Timestamptz(3)
+  leaseToken         String?                 @db.Uuid
+  leaseUntil         DateTime?               @db.Timestamptz(3)
+  deliveredAt        DateTime?               @db.Timestamptz(3)
+  deadLetterAt       DateTime?               @db.Timestamptz(3)
+  lastErrorCode      String?
+  processedAt        DateTime?               @db.Timestamptz(3)
 
-  @@index([processedAt, createdAt, id])
+  attempts OutboxAttempt[]
+  audits   OutboxRedriveAudit[]
+
+  @@unique([aggregateId, aggregateVersion, eventType])
+  @@unique([aggregateId, aggregateVersion, eventOrdinal])
+  @@index([status, nextAttemptAt, createdAt])
+  @@index([aggregateId, aggregateVersion, eventOrdinal, status], map: "AppointmentOutboxEvent_order_status_idx")
+}
+
+model OutboxAttempt {
+  id                 Int                   @id @default(autoincrement())
+  eventId            String                @db.Uuid
+  deliveryGeneration Int
+  attemptNumber      Int
+  startedAt          DateTime              @default(now()) @db.Timestamptz(3)
+  finishedAt         DateTime?             @db.Timestamptz(3)
+  outcome            OutboxAttemptOutcome  @default(STARTED)
+  errorCode          String?
+  event              AppointmentOutboxEvent @relation(fields: [eventId], references: [eventId], onDelete: Restrict)
+
+  @@unique([eventId, deliveryGeneration, attemptNumber])
+  @@index([eventId, startedAt])
+}
+
+model OutboxRedriveAudit {
+  id            Int                  @id @default(autoincrement())
+  eventId       String               @db.Uuid
+  auditSequence Int
+  action        OutboxRedriveAction
+  redriveNumber Int?
+  actorRef      String
+  reasonCode    String
+  reasonText    String?
+  evidence      Json?
+  occurredAt    DateTime             @default(now()) @db.Timestamptz(3)
+  event         AppointmentOutboxEvent @relation(fields: [eventId], references: [eventId], onDelete: Restrict)
+
+  @@unique([eventId, auditSequence])
+  @@unique([eventId, redriveNumber])
+  @@index([eventId, occurredAt])
 }
 
 ////////////////////
@@ -670,6 +726,26 @@ enum PaymentStatus {
   PENDING
   CONFIRMED
   FAILED
+}
+
+enum AppointmentOutboxStatus {
+  PENDING
+  LEASED
+  DELIVERED
+  DEAD
+}
+
+enum OutboxAttemptOutcome {
+  STARTED
+  SUCCEEDED
+  FAILED
+  ABANDONED
+}
+
+enum OutboxRedriveAction {
+  REDRIVE
+  KEEP_DEAD
+  REQUEST_POLICY_CHANGE
 }
 
 enum AppointmentSnapshotStatus {

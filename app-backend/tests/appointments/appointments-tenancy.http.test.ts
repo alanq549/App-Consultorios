@@ -17,8 +17,8 @@ import crypto from "crypto";
 import request from "supertest";
 import prisma from "@/shared/database/prisma";
 import app from "@/app";
+import { appointmentsContainer } from "@/app.wiring";
 import { JwtAccessTokenService } from "@/modules/identity/infrastructure/jwt-access-token-service";
-import { NotificationService } from "@/modules/notifications/notifications.service";
 
 const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
@@ -235,6 +235,19 @@ describe("Citas multi-tenant — reserva y disponibilidad", () => {
   });
 
   afterAll(async () => {
+    const appointments = profileIds.length
+      ? await prisma.appointment.findMany({ where: { professionalProfileId: { in: profileIds } }, select: { id: true } })
+      : [];
+    const appointmentIds = appointments.map(({ id }) => id);
+    if (appointmentIds.length) {
+      const events = await prisma.appointmentOutboxEvent.findMany({ where: { aggregateId: { in: appointmentIds } }, select: { eventId: true } });
+      const eventIds = events.map(({ eventId }) => eventId);
+      if (eventIds.length) {
+        await prisma.outboxAttempt.deleteMany({ where: { eventId: { in: eventIds } } });
+        await prisma.outboxRedriveAudit.deleteMany({ where: { eventId: { in: eventIds } } });
+        await prisma.appointmentOutboxEvent.deleteMany({ where: { eventId: { in: eventIds } } });
+      }
+    }
     await prisma.appointment.deleteMany({
       where: { professionalProfileId: { in: profileIds } },
     });
@@ -424,42 +437,30 @@ describe("Citas multi-tenant — reserva y disponibilidad", () => {
     });
   });
 
-  it("devuelve 201 aunque falle la notificación post-commit (best-effort observable)", async () => {
-    // Fuerza el fallo de la notificación: la cita ya se habrá creado en el commit. Sin el manejo
-    // best-effort, el rechazo haría fallar la respuesta pese a existir la reserva.
-    const notifySpy = vi
-      .spyOn(NotificationService, "notifyAppointmentCreated")
-      .mockRejectedValueOnce(new Error("SMTP connection failed"));
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-
-    try {
-      const response = await request(app)
-        .post("/api/appointments/create")
-        .set("Authorization", `Bearer ${clientToken}`)
-        .set(TENANT_HEADER, String(tenantA))
-        .send({
-          professionalProfileId: profileA,
-          serviceId: serviceA,
-          date: futureDate,
-          startMin: 780,
-        });
-
-      // La respuesta es exitosa: el fallo de la notificación no se propaga al cliente.
-      expect(response.status).toBe(201);
-      expect(response.body.professional.id).toBe(profileA);
-
-      // La cita quedó persistida pese al fallo de la notificación.
-      const persisted = await prisma.appointment.findFirst({
-        where: { professionalProfileId: profileA, startMin: 780 },
-        select: { id: true },
+  it("persiste el evento outbox con la reserva y responde 201 sin depender de notificaciones", async () => {
+    const response = await request(app)
+      .post("/api/appointments/create")
+      .set("Authorization", `Bearer ${clientToken}`)
+      .set(TENANT_HEADER, String(tenantA))
+      .send({
+        professionalProfileId: profileA,
+        serviceId: serviceA,
+        date: futureDate,
+        startMin: 780,
       });
-      expect(persisted).not.toBeNull();
-      // El fallo se registra (best-effort observable), no se silencia.
-      expect(errorSpy).toHaveBeenCalled();
-    } finally {
-      notifySpy.mockRestore();
-      errorSpy.mockRestore();
-    }
+
+    expect(response.status).toBe(201);
+    expect(response.body.professional.id).toBe(profileA);
+
+    const persisted = await prisma.appointment.findFirst({
+      where: { professionalProfileId: profileA, startMin: 780 },
+      select: { id: true },
+    });
+    expect(persisted).not.toBeNull();
+    const outbox = await prisma.appointmentOutboxEvent.findFirst({
+      where: { aggregateId: persisted!.id, eventType: "APPOINTMENT_CREATED" },
+    });
+    expect(outbox).toMatchObject({ status: "PENDING", aggregateVersion: 1, eventOrdinal: 0 });
   });
 
   it("no permite al cliente reservar con un profesional de otro tenant", async () => {
@@ -664,7 +665,7 @@ describe("Citas multi-tenant — reserva y disponibilidad", () => {
 
   // -------------------- Cambio de estado (profesional) --------------------
 
-  it("conserva el cambio de estado aunque falle la notificación post-commit (best-effort observable)", async () => {
+  it("persiste el cambio de estado y su evento outbox en la misma transacción", async () => {
     // Reserva futura que el profesional A confirmará.
     const created = await request(app)
       .post("/api/appointments/create")
@@ -687,33 +688,83 @@ describe("Citas multi-tenant — reserva y disponibilidad", () => {
       role: "PROFESSIONAL",
     });
 
-    // Fuerza el fallo de la notificación: el cambio de estado ya se habrá persistido.
-    const notifySpy = vi
-      .spyOn(NotificationService, "notifyAppointmentConfirmed")
-      .mockRejectedValueOnce(new Error("SMTP connection failed"));
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const response = await request(app)
+      .patch(`/api/appointments/${created.body.id}/status`)
+      .set("Authorization", `Bearer ${professionalToken}`)
+      .send({ status: "CONFIRMED" });
+
+    expect(response.status).toBe(200);
+    expect(response.body.status).toBe("CONFIRMED");
+
+    const persisted = await prisma.appointment.findUnique({
+      where: { id: created.body.id },
+      select: { status: true },
+    });
+    expect(persisted?.status).toBe("CONFIRMED");
+    const event = await prisma.appointmentOutboxEvent.findFirst({
+      where: { aggregateId: created.body.id, eventType: "APPOINTMENT_STATUS_CHANGED" },
+    });
+    expect(event).toMatchObject({ status: "PENDING", aggregateVersion: 2, eventOrdinal: 0, payload: { toStatus: "CONFIRMED" } });
+  });
+
+  it("serializa dos confirmaciones del profesional y escribe un solo evento", async () => {
+    const created = await request(app)
+      .post("/api/appointments/create")
+      .set("Authorization", `Bearer ${clientToken}`)
+      .set(TENANT_HEADER, String(tenantA))
+      .send({ professionalProfileId: profileA, serviceId: serviceA, date: futureDate, startMin: 1_020 });
+    expect(created.status).toBe(201);
+
+    const professional = await prisma.professionalProfile.findUniqueOrThrow({ where: { id: profileA }, select: { userId: true } });
+    const professionalToken = tokenService.sign({ id: professional.userId, role: "PROFESSIONAL" });
+    const command = () => request(app)
+      .patch(`/api/appointments/${created.body.id}/status`)
+      .set("Authorization", `Bearer ${professionalToken}`)
+      .send({ status: "CONFIRMED" });
+    const responses = await Promise.all([command(), command()]);
+    expect(responses.map(({ status }) => status).sort()).toEqual([200, 409]);
+
+    const transitionEvents = await prisma.appointmentOutboxEvent.count({
+      where: { aggregateId: created.body.id, eventType: "APPOINTMENT_STATUS_CHANGED" },
+    });
+    expect(transitionEvents).toBe(1);
+    const event = await prisma.appointmentOutboxEvent.findFirstOrThrow({
+      where: { aggregateId: created.body.id, eventType: "APPOINTMENT_STATUS_CHANGED" },
+    });
+    expect(event.payload).toMatchObject({
+      fromStatus: "PENDING",
+      toStatus: "CONFIRMED",
+      actor: { type: "PROFESSIONAL", userId: professional.userId },
+    });
+  });
+
+  it("revierte el cambio de estado si falla la escritura del outbox", async () => {
+    const rollbackDate = new Date(new Date(`${futureDate}T00:00:00.000Z`).getTime() + 86_400_000)
+      .toISOString().slice(0, 10);
+    const created = await request(app)
+      .post("/api/appointments/create")
+      .set("Authorization", `Bearer ${clientToken}`)
+      .set(TENANT_HEADER, String(tenantA))
+      .send({ professionalProfileId: profileA, serviceId: serviceA, date: rollbackDate, startMin: 600 });
+    expect(created.status).toBe(201);
+    const professional = await prisma.professionalProfile.findUniqueOrThrow({ where: { id: profileA }, select: { userId: true } });
+    const professionalToken = tokenService.sign({ id: professional.userId, role: "PROFESSIONAL" });
+    const enqueueSpy = vi.spyOn(appointmentsContainer.appointmentOutbox, "enqueue")
+      .mockRejectedValueOnce(new Error("OUTBOX_DATABASE_FAILURE"));
 
     try {
       const response = await request(app)
         .patch(`/api/appointments/${created.body.id}/status`)
         .set("Authorization", `Bearer ${professionalToken}`)
         .send({ status: "CONFIRMED" });
-
-      // La respuesta es exitosa: el fallo de la notificación no se propaga al cliente.
-      expect(response.status).toBe(200);
-      expect(response.body.status).toBe("CONFIRMED");
-
-      // El cambio de estado quedó persistido pese al fallo de la notificación.
-      const persisted = await prisma.appointment.findUnique({
-        where: { id: created.body.id },
-        select: { status: true },
-      });
-      expect(persisted?.status).toBe("CONFIRMED");
-      // El fallo se registra (best-effort observable), no se silencia.
-      expect(errorSpy).toHaveBeenCalled();
+      expect(response.status).toBe(500);
+      const persisted = await prisma.appointment.findUniqueOrThrow({ where: { id: created.body.id } });
+      expect(persisted).toMatchObject({ status: "PENDING", lifecycleVersion: 1 });
+      expect(await prisma.appointmentOutboxEvent.count({
+        where: { aggregateId: created.body.id, eventType: "APPOINTMENT_STATUS_CHANGED" },
+      })).toBe(0);
     } finally {
-      notifySpy.mockRestore();
-      errorSpy.mockRestore();
+      enqueueSpy.mockRestore();
     }
   });
 

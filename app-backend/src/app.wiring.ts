@@ -142,12 +142,6 @@ AuthService.injectDependencies({ catalogTaxonomy: catalogTaxonomyService });
 // Appointments consume el contrato `CatalogReader` de Catalog (Misión 5): lectura reservable
 // tipada y tenant-aware, sin importar el repositorio Prisma ni las tablas del catálogo. La
 // proyección de disponibilidad la provee el contexto Scheduling.
-AppointmentService.injectDependencies({
-  catalogReader: catalogContainer.catalogReader,
-  availability: schedulingContainer.getAvailability,
-  bookableSlotValidator: schedulingContainer.validateBookableSlot,
-});
-
 // Cliente Redis distribuido para rate limiting y colas de citas (D0-2)
 const isTestRuntime = process.env.VITEST === "true" || process.env.NODE_ENV === "test";
 function resolveRedisUrl(): string | undefined {
@@ -181,4 +175,11 @@ const redisClient = redisUrl
 export const appointmentsContainer = createAppointmentsCompositionRoot({
   redisClient,
   allowInMemoryFallback: process.env.NODE_ENV === "test",
+});
+
+AppointmentService.injectDependencies({
+  catalogReader: catalogContainer.catalogReader,
+  availability: schedulingContainer.getAvailability,
+  bookableSlotValidator: schedulingContainer.validateBookableSlot,
+  appointmentOutbox: appointmentsContainer.appointmentOutbox,
 });

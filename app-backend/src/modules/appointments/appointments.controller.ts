@@ -27,6 +27,10 @@ import { PrismaGuestRetentionRepository } from "./infrastructure/prisma/prisma-g
 import { RedisDistributedRateLimiter } from "./infrastructure/rate-limiter/redis-distributed-rate-limiter";
 import { PlatformRetentionAuthorization } from "./infrastructure/auth/platform-retention-authorization";
 import { PrismaAppointmentOutbox } from "./infrastructure/prisma/prisma-appointment-outbox";
+import { RedriveAppointmentOutboxUseCase } from "./application/use-cases/lifecycle/redrive-appointment-outbox.use-case";
+import { z } from "zod";
+import { ConfirmAppointmentUseCase } from "./application/use-cases/lifecycle/confirm-appointment.use-case";
+import { CancelAppointmentUseCase } from "./application/use-cases/lifecycle/cancel-appointment.use-case";
 
 export interface AppointmentsControllerDependencies {
   clientProfileLookup: ClientProfileLookupPort;
@@ -35,6 +39,9 @@ export interface AppointmentsControllerDependencies {
   applyGuestLegalHoldUseCase?: ApplyGuestLegalHoldUseCase;
   releaseGuestLegalHoldUseCase?: ReleaseGuestLegalHoldUseCase;
   retryGuestRetentionJobUseCase?: RetryGuestRetentionJobUseCase;
+  confirmAppointmentUseCase?: ConfirmAppointmentUseCase;
+  cancelAppointmentUseCase?: CancelAppointmentUseCase;
+  redriveAppointmentOutboxUseCase?: RedriveAppointmentOutboxUseCase;
 }
 
 export class AppointmentsController {
@@ -224,11 +231,11 @@ export class AppointmentsController {
       const { status } = UpdateAppointmentStatusSchema.parse(req.body);
 
       // 4️⃣ Llamar al service
-      const updated = await AppointmentService.updateStatusByProfessional(
-        req.user.id,
-        appointmentId,
-        status,
-      );
+      const updated = status === "CONFIRMED"
+        ? await (this.dependencies?.confirmAppointmentUseCase?.execute({ professionalUserId: req.user.id, appointmentId })
+          ?? AppointmentService.updateStatusByProfessional(req.user.id, appointmentId, status))
+        : await (this.dependencies?.cancelAppointmentUseCase?.execute({ actor: "PROFESSIONAL", userId: req.user.id, appointmentId })
+          ?? AppointmentService.updateStatusByProfessional(req.user.id, appointmentId, status));
 
       res.json(updated);
     } catch (err) {
@@ -244,11 +251,43 @@ export class AppointmentsController {
       if (!Number.isSafeInteger(appointmentId) || appointmentId <= 0) {
         throw new Error("ID de cita inválido");
       }
-      const updated = await AppointmentService.cancelByClient(req.user.id, appointmentId);
+      const updated = await (this.dependencies?.cancelAppointmentUseCase?.execute({ actor: "CLIENT", userId: req.user.id, appointmentId })
+        ?? AppointmentService.cancelByClient(req.user.id, appointmentId));
       return res.json(updated);
     } catch (error) {
       next(error);
     }
+  }
+
+  static async redriveOutboxEvent(req: Request, res: Response, next: NextFunction) {
+    try {
+      if (!req.user) throw new Error("No autenticado");
+      const eventId = z.string().uuid().parse(req.params.eventId);
+      const input = z.object({
+        reasonCode: z.string().trim().min(1).max(80),
+        reasonText: z.string().trim().max(500).optional(),
+      }).parse(req.body);
+      const useCase = this.dependencies?.redriveAppointmentOutboxUseCase;
+      if (!useCase) throw new Error("Outbox redrive no está configurado.");
+      await useCase.execute({ actorUserId: req.user.id, eventId, ...input });
+      return res.status(202).json({ eventId, status: "PENDING" });
+    } catch (error) { next(error); }
+  }
+
+  static async recordOutboxDeadDecision(req: Request, res: Response, next: NextFunction) {
+    try {
+      if (!req.user) throw new Error("No autenticado");
+      const eventId = z.string().uuid().parse(req.params.eventId);
+      const input = z.object({
+        action: z.enum(["KEEP_DEAD", "REQUEST_POLICY_CHANGE"]),
+        reasonCode: z.string().trim().min(1).max(80),
+        reasonText: z.string().trim().max(500).optional(),
+      }).parse(req.body);
+      const useCase = this.dependencies?.redriveAppointmentOutboxUseCase;
+      if (!useCase) throw new Error("Outbox redrive no está configurado.");
+      await useCase.recordDeadEventDecision({ actorUserId: req.user.id, eventId, ...input });
+      return res.status(201).json({ eventId, action: input.action });
+    } catch (error) { next(error); }
   }
 
   static async updatePayment(req: Request, res: Response, next: NextFunction) {

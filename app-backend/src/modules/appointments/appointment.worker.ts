@@ -1,7 +1,7 @@
 // src/modules/appointments/appointment.worker.ts
 import cron from "node-cron";
-import { processAppointmentLifecycle } from "./appointment-lifecycle";
 import { appointmentsContainer } from "@/app.wiring";
+import { purgeAppointmentOutboxBatch } from "./infrastructure/prisma/prisma-appointment-outbox-dispatcher";
 
 /* import { Queue, Worker } from "bullmq";
 import IORedis from "ioredis";
@@ -44,22 +44,26 @@ console.log("🟢 Worker de citas iniciado, escuchando jobs...");
 // Cron job para revisar citas cada minuto.
 // Es un orquestador de alcance global: procesa las citas de todos los tenants sin asumir un
 // tenant por defecto. La lógica vive en `processAppointmentLifecycle` para poder probarse.
-cron.schedule("* * * * *", async () => {
+cron.schedule("* * * * * *", async () => {
   try {
     const outboxEvents = await appointmentsContainer.processAppointmentOutboxBatch(50);
     if (outboxEvents > 0) {
       console.log(`[Worker] Eventos outbox de citas procesados: ${outboxEvents}`);
     }
 
-    const changes = await processAppointmentLifecycle()
-
-    if (changes > 0) {
-      console.log(`✅ ${changes} citas procesadas`)
-    }
   } catch (error) {
-    console.error("❌ Error al procesar el ciclo de vida de las citas", error)
+    console.error("❌ Error al procesar el outbox de citas", error)
   }
 })
+
+cron.schedule("* * * * *", async () => {
+  try {
+    const changes = await appointmentsContainer.completeAppointmentUseCase.execute();
+    if (changes > 0) console.log(`✅ ${changes} citas procesadas`);
+  } catch (error) {
+    console.error("❌ Error al procesar el ciclo de vida de las citas", error);
+  }
+});
 
 // Función ejecutable para procesamiento de retención guest por lotes (D0-12)
 export async function runGuestRetentionJob(batchSize = 50, leaseDurationMinutes = 5) {
@@ -73,6 +77,8 @@ export async function runGuestRetentionJob(batchSize = 50, leaseDurationMinutes 
 // Se ejecuta periódicamente cada 5 minutos procesando lotes de invitados elegibles y renovando leases
 cron.schedule("*/5 * * * *", async () => {
   try {
+    const purgedOutbox = await purgeAppointmentOutboxBatch();
+    if (purgedOutbox > 0) console.log(`[Worker] Eventos outbox retenidos purgados: ${purgedOutbox}`);
     const result = await runGuestRetentionJob(50, 5);
     if (result.processedCount > 0) {
       console.log(

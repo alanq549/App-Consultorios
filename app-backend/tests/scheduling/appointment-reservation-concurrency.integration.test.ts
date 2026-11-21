@@ -30,11 +30,14 @@ import { PrismaAppointmentOutbox } from "@/modules/appointments/infrastructure/p
 import { processAppointmentOutboxBatch } from "@/modules/appointments/appointment-outbox-worker";
 import { assertIsolatedPostgresTestTarget } from "../support/postgres-test-database-guard";
 import { PrismaClient } from "@prisma/client";
+import IORedis from "ioredis";
 import { PrismaTransactionRunner } from "@/shared/database/prisma-transaction-context";
 import crypto from "crypto";
 import { CreateGuestAppointmentUseCase } from "@/modules/appointments/application/use-cases/guest/create-guest-appointment.use-case";
 import { PrismaIdempotencyRepository } from "@/modules/appointments/infrastructure/prisma/prisma-idempotency-repository";
 import { PrismaGuestRetentionRepository } from "@/modules/appointments/infrastructure/prisma/prisma-guest-retention-repository";
+import { PrismaOutboxNotificationConsumer } from "@/modules/appointments/infrastructure/prisma/prisma-outbox-notification-consumer";
+import { createPrismaTransactionContext } from "@/shared/database/prisma-transaction-context";
 
 const SUITE_TIMEOUT_MS = 30_000;
 const LOCK_DETECTION_TIMEOUT_MS = 3_000;
@@ -43,6 +46,9 @@ const testDatabaseUrl = process.env.TEST_DATABASE_URL_PSG;
 const testPrisma = testDatabaseUrl
   ? new PrismaClient({ datasources: { db: { url: testDatabaseUrl } } })
   : null;
+const testRedisUrl = process.env.TEST_REDIS_URL;
+if (!testRedisUrl) throw new Error("TEST_REDIS_URL es obligatorio para procesar el outbox en esta integración.");
+const testRedis = new IORedis(testRedisUrl, { lazyConnect: true, enableOfflineQueue: false, maxRetriesPerRequest: 1 });
 
 interface Scenario {
   userId: number;
@@ -102,6 +108,12 @@ describe("Integración Scheduling: serialización de reservas por el lock de Pro
     if (databaseRows[0]?.database !== target.databaseName) {
       throw new Error("Prisma no está conectado a la base PostgreSQL de test esperada.");
     }
+    const redisHost = new URL(testRedisUrl!).hostname.toLowerCase();
+    if (redisHost !== process.env.TEST_REDIS_HOST?.trim().toLowerCase() || !redisHost.endsWith(".upstash.io")) {
+      throw new Error("Redis no coincide con TEST_REDIS_HOST dedicado.");
+    }
+    await testRedis.connect();
+    if (await testRedis.ping() !== "PONG") throw new Error("Redis integration no respondió PING.");
 
     // Appointments consumen el contrato `CatalogReader` y la proyección de disponibilidad; se
     // ensamblan los adaptadores Prisma como lo hace el composition root, para no depender de
@@ -175,6 +187,7 @@ describe("Integración Scheduling: serialización de reservas por el lock de Pro
         .catch(() => {});
     }
     await testPrisma?.$disconnect();
+    await testRedis.quit();
   }, SUITE_TIMEOUT_MS);
 
   /// Siembra un profesional aprobado, afiliado ACTIVE a un tenant ACTIVE, con una oferta activa,
@@ -446,7 +459,7 @@ describe("Integración Scheduling: serialización de reservas por el lock de Pro
           where: { payload: { path: ["appointmentId"], equals: createdAppointment.id } },
         });
         expect(outboxEvent.processedAt).toBeNull();
-        await processAppointmentOutboxBatch(50, testPrisma!, outboxEvent.id);
+        await processAppointmentOutboxBatch(50, testPrisma!, testRedis, outboxEvent.id);
         const processedEvent = await testPrisma!.appointmentOutboxEvent.findUniqueOrThrow({
           where: { id: outboxEvent.id },
         });
@@ -455,6 +468,24 @@ describe("Integración Scheduling: serialización de reservas por el lock de Pro
           where: { appointmentId: createdAppointment.id, type: "APPOINTMENT_CREATED" },
         });
         expect(notifications).toBe(2);
+        const notificationConsumer = new PrismaOutboxNotificationConsumer();
+        const envelope = {
+          eventId: processedEvent.eventId,
+          aggregateId: processedEvent.aggregateId,
+          aggregateVersion: processedEvent.aggregateVersion,
+          eventOrdinal: processedEvent.eventOrdinal,
+          eventType: processedEvent.eventType,
+          payload: processedEvent.payload as Record<string, unknown>,
+          createdAt: processedEvent.createdAt,
+        };
+        await testPrisma!.$transaction(async (tx) => {
+          const context = createPrismaTransactionContext(tx);
+          await notificationConsumer.consume(envelope, context);
+          await notificationConsumer.consume(envelope, context);
+        });
+        expect(await testPrisma!.notification.count({
+          where: { appointmentId: createdAppointment.id, type: "APPOINTMENT_CREATED" },
+        })).toBe(2);
       } finally {
         holder.release();
         await holder.holderPromise.catch(() => {});

@@ -47,7 +47,7 @@ describe("Caso de Uso: Crear Cita Guest con Idempotencia (D0-2)", () => {
   const dummyTxRunner: TransactionRunner = {
     run: async <T>(fn: (tx: TransactionContext) => Promise<T>): Promise<T> => fn(dummyTx),
   };
-  const noOutbox = { enqueueCreated: async () => {} };
+  const noOutbox = { enqueueCreated: async () => {}, enqueue: async () => {} };
 
   function createValidKey(): string {
     return crypto.randomBytes(32).toString("base64url");
@@ -148,7 +148,7 @@ describe("Caso de Uso: Crear Cita Guest con Idempotencia (D0-2)", () => {
         expect(context).toBe(dummyTx);
         expect(event).toEqual({ appointmentId: 501, clientUserId: null, professionalUserId: 100 });
         order.push("outbox");
-      }) },
+      }), enqueue: vi.fn(async () => {}) },
     );
 
     const result = await useCase.execute({

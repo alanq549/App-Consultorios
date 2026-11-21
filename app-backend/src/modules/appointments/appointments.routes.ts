@@ -23,6 +23,8 @@ router.get("/upcoming", authMiddleware, AppointmentsController.upcoming);
 router.post("/:id/cancel", authMiddleware, AppointmentsController.cancelByClient);
 router.patch("/:id/payment", authMiddleware, AppointmentsController.updatePayment);
 router.get("/:id/payment-audit", authMiddleware, AppointmentsController.paymentAudit);
+router.post("/admin/outbox/:eventId/redrive", authMiddleware, authorizeRole("ADMIN"), AppointmentsController.redriveOutboxEvent);
+router.post("/admin/outbox/:eventId/dead-decision", authMiddleware, authorizeRole("ADMIN"), AppointmentsController.recordOutboxDeadDecision);
 router.patch(
   "/:id/status",
   authMiddleware,

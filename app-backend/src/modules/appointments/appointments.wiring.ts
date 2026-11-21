@@ -14,6 +14,15 @@ import { AppointmentService } from "./appointments.service";
 import { PrismaAppointmentUnitOfWork } from "./infrastructure/prisma/prisma-appointment-unit-of-work";
 import { PrismaReservationLock } from "./infrastructure/prisma/prisma-reservation-lock";
 import { PrismaAppointmentOutbox } from "./infrastructure/prisma/prisma-appointment-outbox";
+import { ConfirmAppointmentUseCase } from "./application/use-cases/lifecycle/confirm-appointment.use-case";
+import { CancelAppointmentUseCase } from "./application/use-cases/lifecycle/cancel-appointment.use-case";
+import { CompleteAppointmentUseCase } from "./application/use-cases/lifecycle/complete-appointment.use-case";
+import { processAppointmentLifecycle } from "./appointment-lifecycle";
+import { RedriveAppointmentOutboxUseCase } from "./application/use-cases/lifecycle/redrive-appointment-outbox.use-case";
+import { PrismaOutboxRedriveAuthorization } from "./infrastructure/auth/prisma-outbox-redrive-authorization";
+import { PrismaAppointmentOutboxDispatcher } from "./infrastructure/prisma/prisma-appointment-outbox-dispatcher";
+import { PrismaOutboxNotificationConsumer } from "./infrastructure/prisma/prisma-outbox-notification-consumer";
+import { RedisAppointmentEventPublisher } from "./infrastructure/redis/redis-appointment-event-publisher";
 import type IORedis from "ioredis";
 
 export interface AppointmentsCompositionRootOptions {
@@ -36,6 +45,28 @@ export function createAppointmentsCompositionRoot(
   const appointmentUnitOfWork = new PrismaAppointmentUnitOfWork();
   const reservationLock = new PrismaReservationLock();
   const appointmentOutbox = new PrismaAppointmentOutbox();
+  const lifecycleCommands = {
+    confirmByProfessional: (userId: number, appointmentId: number) =>
+      AppointmentService.updateStatusByProfessional(userId, appointmentId, "CONFIRMED"),
+    cancelByProfessional: (userId: number, appointmentId: number) =>
+      AppointmentService.updateStatusByProfessional(userId, appointmentId, "CANCELLED"),
+    cancelByClient: (userId: number, appointmentId: number) =>
+      AppointmentService.cancelByClient(userId, appointmentId),
+    processSystemTransitions: (now: Date) => processAppointmentLifecycle(now),
+  };
+  const confirmAppointmentUseCase = new ConfirmAppointmentUseCase(lifecycleCommands);
+  const cancelAppointmentUseCase = new CancelAppointmentUseCase(lifecycleCommands);
+  const completeAppointmentUseCase = new CompleteAppointmentUseCase(lifecycleCommands);
+  const redriveDispatcher = new PrismaAppointmentOutboxDispatcher(
+    options.redisClient
+      ? new RedisAppointmentEventPublisher(options.redisClient)
+      : { publish: async () => { throw new Error("Redis no está disponible para entregar eventos."); } },
+    new PrismaOutboxNotificationConsumer(),
+  );
+  const redriveAppointmentOutboxUseCase = new RedriveAppointmentOutboxUseCase(
+    redriveDispatcher,
+    new PrismaOutboxRedriveAuthorization(),
+  );
   const createAppointmentUseCase = new CreateAppointmentUseCase(
     clientProfileLookup,
     appointmentUnitOfWork,
@@ -88,6 +119,9 @@ export function createAppointmentsCompositionRoot(
     applyGuestLegalHoldUseCase,
     releaseGuestLegalHoldUseCase,
     retryGuestRetentionJobUseCase,
+    confirmAppointmentUseCase,
+    cancelAppointmentUseCase,
+    redriveAppointmentOutboxUseCase,
   });
 
   return {
@@ -104,10 +138,15 @@ export function createAppointmentsCompositionRoot(
     applyGuestLegalHoldUseCase,
     releaseGuestLegalHoldUseCase,
     retryGuestRetentionJobUseCase,
+    confirmAppointmentUseCase,
+    cancelAppointmentUseCase,
+    completeAppointmentUseCase,
+    redriveAppointmentOutboxUseCase,
     processGuestRetentionBatchUseCase,
     processAppointmentOutboxBatch: async (batchSize = 50) => {
+      if (!options.redisClient) throw new Error("Redis es obligatorio para publicar el outbox de citas.");
       const { processAppointmentOutboxBatch } = await import("./appointment-outbox-worker");
-      return processAppointmentOutboxBatch(batchSize);
+      return processAppointmentOutboxBatch(batchSize, undefined, options.redisClient);
     },
   };
 }

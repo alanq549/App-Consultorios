@@ -51,7 +51,7 @@ describe("CreateAppointmentUseCase", () => {
       expect(context).toBe(tx);
       expect(event).toEqual({ appointmentId: 501, clientUserId: 42, professionalUserId: 88 });
       order.push("outbox");
-    }) };
+    }), enqueue: vi.fn(async () => {}) };
     const useCase = new CreateAppointmentUseCase(clients, runner, locks, booking, outbox);
 
     await expect(useCase.execute(input)).resolves.toEqual(appointment);
@@ -67,7 +67,7 @@ describe("CreateAppointmentUseCase", () => {
       { run: async (work) => work(tx) },
       locks,
       booking as any,
-      { enqueueCreated: async () => {} },
+      { enqueueCreated: async () => {}, enqueue: async () => {} },
     );
 
     await expect(useCase.execute(input)).rejects.toBeInstanceOf(ClientProfileNotFoundError);
@@ -76,7 +76,7 @@ describe("CreateAppointmentUseCase", () => {
   });
 
   it("does not emit a created notification when Catalog returns no reservable service", async () => {
-    const outbox = { enqueueCreated: vi.fn() };
+    const outbox = { enqueueCreated: vi.fn(), enqueue: vi.fn(async () => {}) };
     const useCase = new CreateAppointmentUseCase(
       { findProfileIdByUserId: async () => 99 },
       { run: async (work) => work({} as TransactionContext) },

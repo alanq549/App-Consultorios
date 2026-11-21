@@ -29,7 +29,7 @@ import {
 } from "./appointments.dto";
 import { isAppointmentOverlapViolation } from "./appointment-overlap-error";
 /* import { appointmentQueue } from "./appointment.worker"; */
-import { NotificationService } from "../notifications/notifications.service";
+import type { AppointmentOutboxPort } from "./application/ports/appointment-outbox.port";
 import type { BookableService, CatalogReader } from "@/modules/catalog";
 import type { AvailabilityQuery, AvailabilitySlot, BookableSlotValidator } from "@/modules/scheduling";
 import { BookableSlotRejectedError } from "@/modules/scheduling";
@@ -68,6 +68,7 @@ export interface AppointmentServiceDependencies {
   /// de la política de slots (D0-4)—; Appointments solo lo expone en su ruta.
   availability: AvailabilityQuery;
   bookableSlotValidator: BookableSlotValidator;
+  appointmentOutbox?: AppointmentOutboxPort;
 }
 
 export class AppointmentService {
@@ -76,7 +77,7 @@ export class AppointmentService {
   /// Inyecta el contrato de lectura reservable de Catalog sin acoplar Appointments a su
   /// infraestructura de persistencia.
   static injectDependencies(deps: AppointmentServiceDependencies): void {
-    AppointmentService.dependencies = deps;
+    AppointmentService.dependencies = { ...AppointmentService.dependencies, ...deps };
   }
 
   private static getCatalogReader(): CatalogReader {
@@ -387,8 +388,8 @@ export class AppointmentService {
 
         const previousStatus = appointment.status as "PENDING" | "CONFIRMED";
         const result = await db.appointment.updateMany({
-          where: { id: appointmentId, status: previousStatus },
-          data: { status },
+          where: { id: appointmentId, status: previousStatus, lifecycleVersion: appointment.lifecycleVersion },
+          data: { status, lifecycleVersion: { increment: 1 } },
         });
         if (result.count !== 1) throw new AppError("La cita fue modificada por otro proceso", 409);
 
@@ -397,37 +398,27 @@ export class AppointmentService {
           include: { service: true, professional: { include: { user: true, specialties: { where: { status: "APPROVED" }, include: { specialty: true } } } }, clientProfile: { include: { user: true } }, guest: true },
         });
         if (!updated) throw new AppError("Cita no encontrada", 404);
+        const outbox = AppointmentService.dependencies?.appointmentOutbox;
+        if (!outbox?.enqueue) throw new Error("AppointmentOutbox no está configurado para transiciones.");
+        await outbox.enqueue({
+          aggregateId: appointment.id,
+          aggregateVersion: updated.lifecycleVersion,
+          eventOrdinal: 0,
+          eventType: "APPOINTMENT_STATUS_CHANGED",
+          payload: {
+            appointmentId: appointment.id,
+            clientUserId: appointment.clientProfile?.userId ?? null,
+            professionalUserId: appointment.professional.userId,
+            fromStatus: previousStatus,
+            toStatus: status,
+            cancelledBy: status === "CANCELLED" ? "PROFESSIONAL" : undefined,
+            actor: { type: "PROFESSIONAL", userId: professionalUserId },
+          },
+        }, tx);
         return { previousStatus, updated };
       }));
     } catch (error) {
       this.rethrowLifecyclePolicyError(error);
-    }
-
-    /// Best-effort observable: las notificaciones de cambio de estado ocurren DESPUÉS de persistir
-    /// el `update` y su fallo NUNCA debe propagarse. El cambio de estado ya quedó confirmado; si
-    /// devolviéramos error al cliente, un reintento operaría sobre un estado ya aplicado.
-    if (updated.clientProfile) {
-      try {
-        if (status === "CONFIRMED") {
-          await NotificationService.notifyAppointmentConfirmed(
-            updated.clientProfile.userId,
-            updated.professional.userId,
-            updated.id,
-          );
-        } else if (status === "CANCELLED") {
-          await NotificationService.notifyAppointmentCancelled(
-            updated.clientProfile.userId,
-            updated.professional.userId,
-            updated.id,
-            "PROFESSIONAL",
-          );
-        }
-      } catch (err) {
-        console.error(
-          `[Appointments] Falló la notificación de cambio de estado (${status}) de la cita ${updated.id}:`,
-          err,
-        );
-      }
     }
 
     if (updated.guest && status === "CANCELLED") {
@@ -447,7 +438,7 @@ export class AppointmentService {
         const db = extractPrismaClientFromContext(tx) as Db;
         const clientProfile = await db.clientProfile.findUnique({
           where: { userId: clientUserId },
-          select: { id: true },
+          select: { id: true, userId: true },
         });
         if (!clientProfile) throw new AppError("Perfil de cliente no encontrado", 404);
         const appointment = await db.appointment.findUnique({ where: { id: appointmentId } });
@@ -466,32 +457,39 @@ export class AppointmentService {
           endsAt: instants?.endsAt ?? null,
         });
         const result = await db.appointment.updateMany({
-          where: { id: appointmentId, clientProfileId: clientProfile.id, status: appointment.status },
-          data: { status: "CANCELLED" },
+          where: { id: appointmentId, clientProfileId: clientProfile.id, status: appointment.status, lifecycleVersion: appointment.lifecycleVersion },
+          data: { status: "CANCELLED", lifecycleVersion: { increment: 1 } },
         });
         if (result.count !== 1) throw new AppError("La cita fue modificada por otro proceso", 409);
 
-        return db.appointment.findUnique({
+        const updated = await db.appointment.findUnique({
           where: { id: appointmentId },
           include: { service: true, professional: { include: { user: true, specialties: { where: { status: "APPROVED" }, include: { specialty: true } } } }, clientProfile: { include: { user: true } }, guest: true },
         });
+        if (!updated) return null;
+        const outbox = AppointmentService.dependencies?.appointmentOutbox;
+        if (!outbox?.enqueue) throw new Error("AppointmentOutbox no está configurado para transiciones.");
+        await outbox.enqueue({
+          aggregateId: appointment.id,
+          aggregateVersion: updated.lifecycleVersion,
+          eventOrdinal: 0,
+          eventType: "APPOINTMENT_STATUS_CHANGED",
+          payload: {
+            appointmentId: appointment.id,
+            clientUserId: clientProfile.userId,
+            professionalUserId: updated.professional.userId,
+            fromStatus: appointment.status,
+            toStatus: "CANCELLED",
+            cancelledBy: "CLIENT",
+            actor: { type: "CLIENT", userId: clientUserId },
+          },
+        }, tx);
+        return updated;
       });
     } catch (error) {
       this.rethrowLifecyclePolicyError(error);
     }
     if (!updated) throw new AppError("Cita no encontrada", 404);
-    if (updated.clientProfile) {
-      try {
-        await NotificationService.notifyAppointmentCancelled(
-          updated.clientProfile.userId,
-          updated.professional.userId,
-          updated.id,
-          "CLIENT",
-        );
-      } catch (error) {
-        console.error(`[Appointments] Falló la notificación de cancelación de la cita ${updated.id}:`, error);
-      }
-    }
     return this.mapToDTO(updated, !!updated.guest);
   }
 

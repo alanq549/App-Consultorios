@@ -113,7 +113,7 @@ async function createProfessional(options: {
   // Vincular especialidad aprobada requerida para el gate público (Fase 4 D2)
   if (!options.skipSpecialty) {
     const specialty = await prisma.specialty.upsert({
-      where: { id: 1 },
+      where: { name: "Medicina General" },
       update: {},
       create: { name: "Medicina General", description: "General" },
     });

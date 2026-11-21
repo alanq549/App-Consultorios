@@ -8,8 +8,11 @@
 
 import prisma from "@/shared/database/prisma";
 import { tryAppointmentInstants } from "@/shared/time/appointment-datetime";
-import { NotificationService } from "../notifications/notifications.service";
 import { assertAppointmentLifecycleTransition } from "./domain/appointment-lifecycle-policy";
+import { PrismaAppointmentOutbox } from "./infrastructure/prisma/prisma-appointment-outbox";
+import { createPrismaTransactionContext } from "@/shared/database/prisma-transaction-context";
+
+const appointmentOutbox = new PrismaAppointmentOutbox();
 
 /// Procesa el ciclo de vida de las citas pendientes y confirmadas:
 /// - `PENDING` cuya hora de inicio ya pasó y nunca se confirmó → `CANCELLED`.
@@ -71,20 +74,22 @@ export async function processAppointmentLifecycle(
         startsAt: instants.startsAt,
         endsAt: instants.endsAt,
       });
-      const { count } = await prisma.appointment.updateMany({
-        where: { id: appointment.id, status: "PENDING" },
-        data: { status: "CANCELLED" },
+      const count = await prisma.$transaction(async (tx) => {
+        const changed = await tx.appointment.updateMany({
+          where: { id: appointment.id, status: "PENDING", lifecycleVersion: appointment.lifecycleVersion },
+          data: { status: "CANCELLED", lifecycleVersion: { increment: 1 } },
+        });
+        if (changed.count !== 1) return 0;
+        const updated = await tx.appointment.findUniqueOrThrow({ where: { id: appointment.id }, select: { lifecycleVersion: true } });
+        await appointmentOutbox.enqueue({
+          aggregateId: appointment.id,
+          aggregateVersion: updated.lifecycleVersion,
+          eventOrdinal: 0,
+          eventType: "APPOINTMENT_STATUS_CHANGED",
+          payload: { appointmentId: appointment.id, clientUserId: appointment.clientProfile?.userId ?? null, professionalUserId: appointment.professional.userId, fromStatus: "PENDING", toStatus: "CANCELLED", cancelledBy: "SYSTEM", actor: { type: "SYSTEM" } },
+        }, createPrismaTransactionContext(tx));
+        return 1;
       });
-
-      // Sólo la instancia que ganó la transición notifica (evita notificaciones duplicadas).
-      if (count === 1 && appointment.clientProfile) {
-        await NotificationService.notifyAppointmentCancelled(
-          appointment.clientProfile.userId,
-          appointment.professional.userId,
-          appointment.id,
-          "SYSTEM",
-        );
-      }
 
       changes += count;
       continue;
@@ -100,18 +105,22 @@ export async function processAppointmentLifecycle(
         startsAt: instants.startsAt,
         endsAt: instants.endsAt,
       });
-      const { count } = await prisma.appointment.updateMany({
-        where: { id: appointment.id, status: "CONFIRMED" },
-        data: { status: "COMPLETED" },
+      const count = await prisma.$transaction(async (tx) => {
+        const changed = await tx.appointment.updateMany({
+          where: { id: appointment.id, status: "CONFIRMED", lifecycleVersion: appointment.lifecycleVersion },
+          data: { status: "COMPLETED", lifecycleVersion: { increment: 1 } },
+        });
+        if (changed.count !== 1) return 0;
+        const updated = await tx.appointment.findUniqueOrThrow({ where: { id: appointment.id }, select: { lifecycleVersion: true } });
+        await appointmentOutbox.enqueue({
+          aggregateId: appointment.id,
+          aggregateVersion: updated.lifecycleVersion,
+          eventOrdinal: 0,
+          eventType: "APPOINTMENT_STATUS_CHANGED",
+          payload: { appointmentId: appointment.id, clientUserId: appointment.clientProfile?.userId ?? null, professionalUserId: appointment.professional.userId, fromStatus: "CONFIRMED", toStatus: "COMPLETED", actor: { type: "SYSTEM" } },
+        }, createPrismaTransactionContext(tx));
+        return 1;
       });
-
-      if (count === 1 && appointment.clientProfile) {
-        await NotificationService.notifyAppointmentCompleted(
-          appointment.clientProfile.userId,
-          appointment.professional.userId,
-          appointment.id,
-        );
-      }
 
       changes += count;
     }

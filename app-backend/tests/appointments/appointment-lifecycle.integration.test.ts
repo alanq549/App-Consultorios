@@ -181,6 +181,7 @@ describe("Ciclo de vida de citas — orquestador global multi-tenant", () => {
 
   afterAll(async () => {
     if (appointmentIds.length > 0) {
+      await prisma.appointmentOutboxEvent.deleteMany({ where: { aggregateId: { in: appointmentIds } } });
       await prisma.notification.deleteMany({
         where: { appointmentId: { in: appointmentIds } },
       });
@@ -294,24 +295,24 @@ describe("Ciclo de vida de citas — orquestador global multi-tenant", () => {
       status: "PENDING",
     });
 
-    // Primera ejecución: gana la transición y notifica (una por destinatario: cliente y profesional).
+    // Primera ejecución: gana la transición y guarda un evento durable en la misma transacción.
     const first = await processAppointmentLifecycle(NOW);
     expect(first).toBeGreaterThanOrEqual(1);
 
-    const notificationsAfterFirst = await prisma.notification.count({
-      where: { appointmentId: pending },
+    const eventsAfterFirst = await prisma.appointmentOutboxEvent.count({
+      where: { aggregateId: pending, eventType: "APPOINTMENT_STATUS_CHANGED" },
     });
-    expect(notificationsAfterFirst).toBeGreaterThan(0);
+    expect(eventsAfterFirst).toBe(1);
 
     // Segunda ejecución (simula otra réplica o un reintento): la cita ya no está en estado
     // esperado, por lo que `updateMany` no afecta ninguna fila y no se notifica de nuevo.
     const second = await processAppointmentLifecycle(NOW);
     expect(second).toBe(0);
 
-    const notificationsAfterSecond = await prisma.notification.count({
-      where: { appointmentId: pending },
+    const eventsAfterSecond = await prisma.appointmentOutboxEvent.count({
+      where: { aggregateId: pending, eventType: "APPOINTMENT_STATUS_CHANGED" },
     });
-    expect(notificationsAfterSecond).toBe(notificationsAfterFirst);
+    expect(eventsAfterSecond).toBe(eventsAfterFirst);
 
     const row = await prisma.appointment.findUnique({ where: { id: pending } });
     expect(row?.status).toBe("CANCELLED");
@@ -372,10 +373,10 @@ describe("Ciclo de vida de citas — orquestador global multi-tenant", () => {
     const row = await prisma.appointment.findUnique({ where: { id: pending } });
     expect(row?.status).toBe("CANCELLED");
 
-    // Una notificación por destinatario (cliente y profesional) del único ganador: sin duplicados.
-    const notifications = await prisma.notification.count({
-      where: { appointmentId: pending },
+    // Un único evento queda persistido por el único ganador.
+    const events = await prisma.appointmentOutboxEvent.count({
+      where: { aggregateId: pending, eventType: "APPOINTMENT_STATUS_CHANGED" },
     });
-    expect(notifications).toBe(2);
+    expect(events).toBe(1);
   });
 });

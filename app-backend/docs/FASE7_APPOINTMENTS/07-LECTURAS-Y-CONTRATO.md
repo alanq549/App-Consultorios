@@ -1,5 +1,9 @@
 # Misión 6 — Lecturas y contrato
 
+## Estado
+
+**`IN PROGRESS` (2026-11-20).** Misión 5 recibió veredicto de code review aprobado y quedó cerrada. Esta misión queda habilitada; no cerrarla ni iniciar Misión 7 hasta completar su aceptación y recibir su propio veredicto de code review.
+
 ## Objetivo
 
 Separar consultas de historial/próximas citas de los comandos y proyectar los snapshots aprobados.
