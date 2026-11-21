@@ -17,14 +17,38 @@ export const createGuestAppointment = async (data: CreateGuestAppointmentDTO) =>
 };
 
 export const getAppointmentsHistory = async () => {
-  const { data } = await api.get<AppointmentResponseDTO[]>("/appointments/history");
-  return data;
+  return getAllAppointmentPages("history");
 };
 
 export const getUpcomingAppointments = async () => {
-  const { data } = await api.get<AppointmentResponseDTO[]>("/appointments/upcoming");
-  return data;
+  return getAllAppointmentPages("upcoming");
 };
+
+type AppointmentReadPage = {
+  items: AppointmentResponseDTO[];
+  nextCursor: string | null;
+};
+
+/** Consume la API paginada manteniendo el contrato de array que usa la UI actual. */
+async function getAllAppointmentPages(direction: "history" | "upcoming") {
+  const items: AppointmentResponseDTO[] = [];
+  let cursor: string | undefined;
+  const seenCursors = new Set<string>();
+
+  do {
+    const { data } = await api.get<AppointmentReadPage>(`/appointments/v2/${direction}`, {
+      params: { limit: 100, ...(cursor ? { cursor } : {}) },
+    });
+    items.push(...data.items);
+    cursor = data.nextCursor ?? undefined;
+    if (cursor && seenCursors.has(cursor)) {
+      throw new Error("La paginación de citas devolvió un cursor repetido.");
+    }
+    if (cursor) seenCursors.add(cursor);
+  } while (cursor);
+
+  return items;
+}
 
 export const getAvailability = async (
   professionalId: number,

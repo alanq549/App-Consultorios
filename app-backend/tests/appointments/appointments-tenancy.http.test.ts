@@ -495,13 +495,14 @@ describe("Citas multi-tenant — reserva y disponibilidad", () => {
   // -------------------- Lecturas propias --------------------
 
   it("marca las citas sin snapshot como referencia actual, no como dato histórico", async () => {
-    const startsAt = new Date(`${futureDate}T15:00:00.000Z`);
+    const civilDate = new Date("2024-01-15T00:00:00.000Z");
+    const startsAt = new Date("2024-01-15T15:00:00.000Z");
     const created = await prisma.appointment.create({
       data: {
         clientProfileId,
         professionalProfileId: profileA,
         serviceId: serviceA,
-        date: new Date(`${futureDate}T00:00:00.000Z`),
+        date: civilDate,
         startMin: 900,
         endMin: 930,
         timeZone: "UTC",
@@ -570,6 +571,8 @@ describe("Citas multi-tenant — reserva y disponibilidad", () => {
         data: { name: "Nombre profesional nuevo", lastName: "Apellido nuevo" },
       });
 
+      // Mover la reserva a un estado terminal para que pertenezca al historial y no a próximas.
+      await prisma.appointment.update({ where: { id: response.body.id }, data: { status: "COMPLETED" } });
       const history = await request(app)
         .get("/api/appointments/history")
         .set("Authorization", `Bearer ${clientToken}`);

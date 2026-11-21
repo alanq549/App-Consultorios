@@ -1,5 +1,9 @@
 # Misión 7 — Integración y cierre
 
+## Estado
+
+**`IN PROGRESS` (2026-11-20).** Misión 6 quedó `CLOSED / CODE REVIEW APPROVED` con veredicto independiente sin hallazgos bloqueantes. Esta misión permanece abierta hasta completar la validación de integración y recibir su propio code review; no se cerrará por adelantado.
+
 ## Objetivo
 
 Retirar el monolito de Appointments cuando todos sus consumidores usen los casos de uso y puertos aprobados.

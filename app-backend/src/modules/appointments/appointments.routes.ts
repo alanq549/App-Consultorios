@@ -18,6 +18,8 @@ router.post(
   AppointmentsController.create,
 );
 // Lecturas propias: sólo devuelven las citas del propio usuario (sin fuga cruzada entre tenants).
+router.get("/v2/history", authMiddleware, AppointmentsController.historyV2);
+router.get("/v2/upcoming", authMiddleware, AppointmentsController.upcomingV2);
 router.get("/history", authMiddleware, AppointmentsController.history);
 router.get("/upcoming", authMiddleware, AppointmentsController.upcoming);
 router.post("/:id/cancel", authMiddleware, AppointmentsController.cancelByClient);

@@ -49,14 +49,14 @@ export type AppointmentResponseDTO = {
     phone?: string | null;
     avatar?: string | null;
     specialty?: { id: number; name: string } | null;
-    user: { id: number; email: string };
+    user: { id: number; email?: string };
   };
   client?: {
     id: number;
     avatar?: string | null;
-    name: string;
+    name?: string;
     lastName?: string | null;
-    user: { id: number; email: string };
+    user: { id: number; email?: string };
   } | null;
 
   guest?: {

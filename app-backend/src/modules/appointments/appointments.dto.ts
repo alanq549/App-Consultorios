@@ -41,6 +41,16 @@ export const ReadAppointmentPaymentAuditQuerySchema = z.object({
   cursor: z.coerce.number().int().positive().optional(),
 });
 
+export const AppointmentReadPageQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+  cursor: z.string().min(1).max(512).optional(),
+});
+
+export type AppointmentReadPageDTO = {
+  items: AppointmentResponseDTO[];
+  nextCursor: string | null;
+};
+
 export type AppointmentPaymentAuditPageDTO = {
   events: AppointmentPaymentAuditDTO[];
   nextCursor: number | null;
@@ -79,17 +89,17 @@ export type AppointmentResponseDTO = {
     } | null;
     user: {
       id: number;
-      email: string;
+      email?: string;
     };
   };
   client?: {
     id: number;
-    name: string;
+    name?: string;
     lastName?: string | null;
     avatar?: string | null;
     user: {
       id: number;
-      email: string;
+      email?: string;
     };
   } | null;
 };

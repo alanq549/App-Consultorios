@@ -23,6 +23,9 @@ import { PrismaOutboxRedriveAuthorization } from "./infrastructure/auth/prisma-o
 import { PrismaAppointmentOutboxDispatcher } from "./infrastructure/prisma/prisma-appointment-outbox-dispatcher";
 import { PrismaOutboxNotificationConsumer } from "./infrastructure/prisma/prisma-outbox-notification-consumer";
 import { RedisAppointmentEventPublisher } from "./infrastructure/redis/redis-appointment-event-publisher";
+import { PrismaAppointmentReadRepository } from "./infrastructure/prisma/prisma-appointment-read-repository";
+import { GetAppointmentHistoryUseCase } from "./application/use-cases/reads/get-appointment-history.use-case";
+import { GetUpcomingAppointmentsUseCase } from "./application/use-cases/reads/get-upcoming-appointments.use-case";
 import type IORedis from "ioredis";
 
 export interface AppointmentsCompositionRootOptions {
@@ -45,6 +48,9 @@ export function createAppointmentsCompositionRoot(
   const appointmentUnitOfWork = new PrismaAppointmentUnitOfWork();
   const reservationLock = new PrismaReservationLock();
   const appointmentOutbox = new PrismaAppointmentOutbox();
+  const appointmentReadRepository = new PrismaAppointmentReadRepository();
+  const getAppointmentHistoryUseCase = new GetAppointmentHistoryUseCase(appointmentReadRepository);
+  const getUpcomingAppointmentsUseCase = new GetUpcomingAppointmentsUseCase(appointmentReadRepository);
   const lifecycleCommands = {
     confirmByProfessional: (userId: number, appointmentId: number) =>
       AppointmentService.updateStatusByProfessional(userId, appointmentId, "CONFIRMED"),
@@ -122,6 +128,8 @@ export function createAppointmentsCompositionRoot(
     confirmAppointmentUseCase,
     cancelAppointmentUseCase,
     redriveAppointmentOutboxUseCase,
+    getAppointmentHistoryUseCase,
+    getUpcomingAppointmentsUseCase,
   });
 
   return {
@@ -142,6 +150,9 @@ export function createAppointmentsCompositionRoot(
     cancelAppointmentUseCase,
     completeAppointmentUseCase,
     redriveAppointmentOutboxUseCase,
+    appointmentReadRepository,
+    getAppointmentHistoryUseCase,
+    getUpcomingAppointmentsUseCase,
     processGuestRetentionBatchUseCase,
     processAppointmentOutboxBatch: async (batchSize = 50) => {
       if (!options.redisClient) throw new Error("Redis es obligatorio para publicar el outbox de citas.");

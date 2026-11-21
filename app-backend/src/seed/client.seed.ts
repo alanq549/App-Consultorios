@@ -150,12 +150,18 @@ export async function seedClients() {
             durationMin: service.durationMin,
             affiliationTenantId: service.affiliation?.tenantId ?? null,
           },
+          skipIfUnbookable: true,
           date: app.date,
           startMin: app.startMin,
           status: app.status,
           payment: app.payment,
           notes: app.notes,
         });
+
+        if (!appointment) {
+          console.warn(`[SEED] Se omitió la cita demo de ${client.email}: el servicio ${service.id} no está reservable en un tenant activo.`);
+          continue;
+        }
 
         const existingNotification = await tx.notification.findFirst({
           where: {

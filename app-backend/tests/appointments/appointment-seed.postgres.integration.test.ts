@@ -134,6 +134,20 @@ describe.skipIf(process.env.RUN_POSTGRES_INTEGRATION !== "1")(
       });
     });
 
+    it("skips only a demo fixture when the legacy service has no tenant affiliation", async () => {
+      const result = await testPrisma.$transaction((tx) => createOrReuseDemoAppointment(tx, catalogReader, {
+        clientProfileId,
+        professional,
+        service: { ...service, affiliationTenantId: null },
+        date: new Date("2030-01-14T00:00:00.000Z"),
+        startMin: 600,
+        status: "PENDING",
+        payment: "PENDING",
+        skipIfUnbookable: true,
+      }));
+      expect(result).toBeNull();
+    });
+
     it("rejects VERIFIED rows without the required snapshot fields at the database boundary", async () => {
       await expect(testPrisma.appointment.create({
         data: {

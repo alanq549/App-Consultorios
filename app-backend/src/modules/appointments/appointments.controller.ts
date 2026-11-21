@@ -7,6 +7,7 @@ import {
   UpdateAppointmentStatusSchema,
   UpdateAppointmentPaymentSchema,
   ReadAppointmentPaymentAuditQuerySchema,
+  AppointmentReadPageQuerySchema,
 } from "./appointments.dto";
 import {
   parseCivilDate,
@@ -29,8 +30,11 @@ import { PlatformRetentionAuthorization } from "./infrastructure/auth/platform-r
 import { PrismaAppointmentOutbox } from "./infrastructure/prisma/prisma-appointment-outbox";
 import { RedriveAppointmentOutboxUseCase } from "./application/use-cases/lifecycle/redrive-appointment-outbox.use-case";
 import { z } from "zod";
+import { GetAppointmentHistoryUseCase } from "./application/use-cases/reads/get-appointment-history.use-case";
+import { GetUpcomingAppointmentsUseCase } from "./application/use-cases/reads/get-upcoming-appointments.use-case";
 import { ConfirmAppointmentUseCase } from "./application/use-cases/lifecycle/confirm-appointment.use-case";
 import { CancelAppointmentUseCase } from "./application/use-cases/lifecycle/cancel-appointment.use-case";
+import { InvalidAppointmentReadCursorError } from "./application/use-cases/reads/appointment-read-cursor";
 
 export interface AppointmentsControllerDependencies {
   clientProfileLookup: ClientProfileLookupPort;
@@ -42,6 +46,8 @@ export interface AppointmentsControllerDependencies {
   confirmAppointmentUseCase?: ConfirmAppointmentUseCase;
   cancelAppointmentUseCase?: CancelAppointmentUseCase;
   redriveAppointmentOutboxUseCase?: RedriveAppointmentOutboxUseCase;
+  getAppointmentHistoryUseCase?: GetAppointmentHistoryUseCase;
+  getUpcomingAppointmentsUseCase?: GetUpcomingAppointmentsUseCase;
 }
 
 export class AppointmentsController {
@@ -313,9 +319,10 @@ export class AppointmentsController {
   // Historial de todas las citas del usuario
   static async history(req: Request, res: Response, next: NextFunction) {
     try {
-      const appointments = await AppointmentService.getAppointmentsByUser(
-        req.user!.id,
-      );
+      if (!req.user) throw new Error("No autenticado");
+      const useCase = AppointmentsController.dependencies?.getAppointmentHistoryUseCase;
+      if (!useCase) throw new Error("La lectura de historial no está configurada.");
+      const appointments = await useCase.execute(req.user.id);
       res.json(appointments);
     } catch (err) {
       next(err);
@@ -325,11 +332,43 @@ export class AppointmentsController {
   // Próximas citas del usuario
   static async upcoming(req: Request, res: Response, next: NextFunction) {
     try {
-      const appointments =
-        await AppointmentService.getUpcomingAppointmentsByUser(req.user!.id);
+      if (!req.user) throw new Error("No autenticado");
+      const useCase = AppointmentsController.dependencies?.getUpcomingAppointmentsUseCase;
+      if (!useCase) throw new Error("La lectura de próximas citas no está configurada.");
+      const appointments = await useCase.execute(req.user.id);
       res.json(appointments);
     } catch (err) {
       next(err);
+    }
+  }
+
+  static async historyV2(req: Request, res: Response, next: NextFunction) {
+    try {
+      if (!req.user) throw new Error("No autenticado");
+      const query = AppointmentReadPageQuerySchema.parse(req.query);
+      const useCase = AppointmentsController.dependencies?.getAppointmentHistoryUseCase;
+      if (!useCase) throw new Error("La lectura paginada de citas no está configurada.");
+      return res.json(await useCase.executePage({ userId: req.user.id, ...query }));
+    } catch (error) {
+      if (error instanceof InvalidAppointmentReadCursorError) {
+        return res.status(400).json({ message: "Cursor de citas inválido" });
+      }
+      next(error);
+    }
+  }
+
+  static async upcomingV2(req: Request, res: Response, next: NextFunction) {
+    try {
+      if (!req.user) throw new Error("No autenticado");
+      const query = AppointmentReadPageQuerySchema.parse(req.query);
+      const useCase = AppointmentsController.dependencies?.getUpcomingAppointmentsUseCase;
+      if (!useCase) throw new Error("La lectura paginada de citas no está configurada.");
+      return res.json(await useCase.executePage({ userId: req.user.id, ...query }));
+    } catch (error) {
+      if (error instanceof InvalidAppointmentReadCursorError) {
+        return res.status(400).json({ message: "Cursor de citas inválido" });
+      }
+      next(error);
     }
   }
 

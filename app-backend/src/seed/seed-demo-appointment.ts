@@ -10,6 +10,8 @@ import {
 } from "../shared/time/zoned-datetime";
 
 export interface DemoAppointmentSeedInput {
+  /** Seed callers may omit demo rows for legacy or inactive offers; fixtures remain strict by default. */
+  skipIfUnbookable?: boolean;
   clientProfileId: number;
   professional: {
     id: number;
@@ -33,11 +35,21 @@ function appointmentInstants(date: Date, startMin: number, durationMin: number, 
 }
 
 /** Creates only a missing fixture. A matched row keeps its source and commercial snapshot intact. */
+export function createOrReuseDemoAppointment(
+  tx: Prisma.TransactionClient,
+  catalogReader: CatalogReader,
+  input: DemoAppointmentSeedInput & { skipIfUnbookable: true },
+): Promise<Prisma.AppointmentGetPayload<{}> | null>;
+export function createOrReuseDemoAppointment(
+  tx: Prisma.TransactionClient,
+  catalogReader: CatalogReader,
+  input: DemoAppointmentSeedInput,
+): Promise<Prisma.AppointmentGetPayload<{}>>;
 export async function createOrReuseDemoAppointment(
   tx: Prisma.TransactionClient,
   catalogReader: CatalogReader,
   input: DemoAppointmentSeedInput,
-) {
+): Promise<Prisma.AppointmentGetPayload<{}> | null> {
   const existing = await tx.appointment.findFirst({
     where: buildAppointmentSeedLookup({
       clientProfileId: input.clientProfileId,
@@ -74,6 +86,7 @@ export async function createOrReuseDemoAppointment(
 
   const tenantId = input.service.affiliationTenantId;
   if (!tenantId) {
+    if (input.skipIfUnbookable) return null;
     throw new Error(`[SEED] El servicio ${input.service.id} no tiene afiliación/tenant verificable.`);
   }
   const bookableService = await catalogReader.getBookableService(
@@ -83,6 +96,7 @@ export async function createOrReuseDemoAppointment(
     createPrismaTransactionContext(tx),
   );
   if (!bookableService) {
+    if (input.skipIfUnbookable) return null;
     throw new Error(`[SEED] El servicio ${input.service.id} no está reservable en su tenant.`);
   }
 
