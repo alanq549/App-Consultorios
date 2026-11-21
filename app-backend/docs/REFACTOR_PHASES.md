@@ -494,32 +494,61 @@ La XOR actual de participante no está garantizada en DB; `create-guest` carece 
 
 ## Fase 8 — Notifications
 
-### Objetivo
+**Estado: `READY FOR REVIEW / NO APROBADA PARA IMPLEMENTACIÓN`.** Plan de trabajo y decisiones en [FASE8_NOTIFICATIONS/00-PLAN.md](FASE8_NOTIFICATIONS/00-PLAN.md). El bounded context y la implementación legacy ya existen; esta fase los migra, no parte de un módulo vacío.
 
-Convertir notificaciones en un consumidor de eventos y separar persistencia de canales de entrega.
+### Objetivo y baseline observado
 
-### Contexto propietario
+Convertir Notifications en owner de la persistencia, preferencias y entrega de notificaciones, consumir eventos mediante handlers idempotentes, y separar la creación del mensaje de su entrega por canal.
+
+Baseline confirmado en el workspace:
 
 ```text
-src/modules/notifications/
+src/modules/notifications/notifications.service.ts    // Prisma directo, CRUD y plantillas inline
+src/modules/notifications/notifications.controller.ts // API propia-user; markAsRead hoy no exige owner
+src/modules/appointments/infrastructure/prisma/
+  prisma-outbox-notification-consumer.ts               // notificaciones de Appointment en adapter externo
+src/modules/catalog/infrastructure/adapters/
+  notifications-service.adapter.ts                    // Catalog delega al service estático
+src/modules/auth/, src/modules/reviews/, src/modules/admin/ // consumidores legacy directos
 ```
 
-### Componentes
+La notificación in-app se persiste en `Notification` con `userId`, tipo, título/mensaje, `isRead`, `appointmentId?` y `sourceEventId?`; hay unicidad `(sourceEventId,userId)`. El dispatcher de Appointment publica a Redis y materializa notificaciones de cita idempotentemente dentro de su flujo de entrega, pero no se encontró un worker `XREADGROUP/XACK` que consuma el stream. El helper de email existente se limita principalmente a Identity; no se encontró un `NotificationChannel`, transporte de email de Notifications ni preferencias/canal de entrega general.
 
-- `NotificationRepository`;
-- `NotificationApplicationService`;
-- `NotificationChannel`;
-- handlers de eventos;
-- adapter BullMQ/email si corresponde.
+### Misiones
+
+| Orden | Plano | Resultado |
+|---|---|---|
+| 0 | [Decisiones](FASE8_NOTIFICATIONS/01-DECISIONES.md) | Aprobar ownership, eventos, entrega, canales, tenant/usuario, idempotencia, retención y API |
+| 1 | [Modelo y consumo de eventos](FASE8_NOTIFICATIONS/02-MODELO-Y-CONSUMO.md) | Mover el consumo de eventos a Notifications; persistencia e inbox idempotentes |
+| 2 | [Canales y entrega](FASE8_NOTIFICATIONS/03-CANALES-Y-ENTREGA.md) | Separar in-app y email, con ports/adapters y retry durable |
+| 3 | [Contrato HTTP](FASE8_NOTIFICATIONS/04-CONTRATO-HTTP.md) | Asegurar aislamiento por usuario/tenant y paginación compatible |
+| 4 | [Integración y cierre](FASE8_NOTIFICATIONS/05-INTEGRACION-CIERRE.md) | Retirar llamadas directas y validar fallos, recuperación y observabilidad |
+
+Misión 0 bloquea Misiones 1–4. La integración de notificaciones para pagos solo se agrega cuando el bounded context Payments esté aprobado; Notifications nunca inicia ni confirma cobros.
+
+### Componentes objetivo
+
+- `notifications/domain/`: políticas de audiencia, preferencias y estados de entrega, sin Prisma/Express/canales concretos.
+- `notifications/application/`: `HandleDomainEvent`, `CreateNotification`, `ReadNotifications`, `MarkNotificationRead`, ports de repository, inbox e `NotificationChannel`.
+- `notifications/infrastructure/`: repositorio Prisma, adaptadores de canal, consumer del stream/outbox, retry/scheduler y telemetría.
+- `notifications/http/`: controllers delgados y DTOs validados; ensamblaje en el composition root.
+- Appointments publica hechos; el handler de Notifications construye notificaciones usando payload versionado mínimo. Los canales se ejecutan fuera de la transacción y no pueden revertir el evento de negocio.
 
 ### Criterios de aceptación
 
-- [ ] citas no importan detalles internos de notificaciones;
-- [ ] crear una notificación y entregarla son operaciones diferenciadas;
-- [ ] un fallo de canal no borra el evento de negocio;
-- [ ] reintentos son seguros e idempotentes;
-- [ ] las notificaciones están aisladas por tenant;
-- [ ] marcar como leída verifica la pertenencia al usuario.
+- [ ] ningún dominio/caso de uso de otro contexto importa `NotificationService`;
+- [ ] intake del evento, creación in-app y entrega por canal son etapas diferenciadas e idempotentes;
+- [ ] falla del consumidor/canal no pierde el evento ni duplica los efectos visibles;
+- [ ] notificaciones scoping por `userId` y tenant snapshot cuando corresponda;
+- [ ] leer/marcar leída verifica ownership en la misma consulta/escritura;
+- [ ] preferencias y consentimientos de canal son explícitos; el sistema in-app no se suprime por preferencia de email;
+- [ ] retención, retry/DLQ, alertas y recuperación tras crash tienen métricas y pruebas.
+
+---
+
+## Track de diseño: Payment Providers (separado de Fase 8)
+
+La inspección encontró estados y auditoría de pago manuales en Appointments (`PENDING`, `CONFIRMED`, `FAILED`), pero no `PaymentMethod`, intent/checkout, SDK, provider adapter, webhook de pagos ni Mercado Pago. Payments tiene un diseño separado en [PAYMENTS/00-PLAN.md](PAYMENTS/00-PLAN.md); no agregar la pasarela dentro de Notifications ni modificar Appointments fuera del plan aprobado. El diseño aprobado es SaaS descentralizado: la plataforma factura el software por separado y el cobro clínico puede corresponder al tenant o a un profesional autorizado según política; Mercado Pago Checkout Pro es el primer adapter y Stripe/PayPal son futuros detrás de un port. D-PAY-1 a D-PAY-18 fueron aprobados por el owner el 2026-11-21; el MVP excluye splits, payouts y ledger completo. BookingHold queda aprobado con hold de 10 minutos y una ventana adicional de reconciliación `EXPIRY_PENDING` de 15 minutos.
 
 ---
 
@@ -592,7 +621,7 @@ Esta sección no implementa ninguna fase. Define qué decisiones deben estar cer
 | Fase 5 — Catalog | Las decisiones de catálogo global versus tenant-owned, propiedad de `Specialty`, regla para servicios reservables y efecto de cambios con citas futuras fueron **aprobadas e implementadas** en [FASE5_CATALOG/00-PLAN.md](FASE5_CATALOG/00-PLAN.md) y cerradas en [FASE5_CATALOG/08-INTEGRACION-CIERRE.md](FASE5_CATALOG/08-INTEGRACION-CIERRE.md). El contrato Profiles de D5 (suspender `ProfessionalProfile` al revocar la última `ProfessionalSpecialty` aprobada, en la misma unidad transaccional) quedó integrado. |
 | Fase 6 — Scheduling | D0-1–D0-9 **aprobadas** en [FASE6_SCHEDULING/01-DECISIONES.md](FASE6_SCHEDULING/01-DECISIONES.md): timezone IANA, ruta/actor de configuración, lock compartido por cambios de zona, Create/Update/Deactivate (adquirido antes de leer estado) y reservas normales/guest, pruebas de carreras entre mutaciones y con reservas, DST, fecha civil/mapeo histórico, semana ISO, agenda global profile-owned (Fase 3 E), autoridad/excepciones, reglas de slots, constraint contra solapamientos y cambios compatibles con citas. Implementación por misiones **cerrada**: Misión 0 aprobada; Misión 1 (`APROBADA / CLOSED`, 2026-11-15) en [FASE6_SCHEDULING/02-TIEMPO-Y-MIGRACION.md](FASE6_SCHEDULING/02-TIEMPO-Y-MIGRACION.md); Misión 2 (`APROBADA / CLOSED`, 2026-11-15) en [FASE6_SCHEDULING/03-OWNERSHIP-AGENDA.md](FASE6_SCHEDULING/03-OWNERSHIP-AGENDA.md); Misión 3 (gestión de horarios) **`APROBADA / CLOSED` el 2026-11-15** (dos hallazgos P2 corregidos) en [FASE6_SCHEDULING/04-GESTION-HORARIOS.md](FASE6_SCHEDULING/04-GESTION-HORARIOS.md); Misión 4 (cálculo de disponibilidad) **`APROBADA / CLOSED` el 2026-11-15** (P2 de alineación de slot en la reserva de invitado corregido y re-revisado) en [FASE6_SCHEDULING/05-DISPONIBILIDAD.md](FASE6_SCHEDULING/05-DISPONIBILIDAD.md); Misión 5 (garantía contra reservas solapadas) **`APROBADA / CLOSED` el 2026-11-15** (constraint `EXCLUDE USING gist` con guardián NULL corregido en validación) en [FASE6_SCHEDULING/06-CONCURRENCIA.md](FASE6_SCHEDULING/06-CONCURRENCIA.md); y Misión 6 (integración, retirada del módulo legacy `src/modules/schedule/` y cierre) **`APROBADA / CLOSED` el 2026-11-15** en [FASE6_SCHEDULING/07-INTEGRACION-CIERRE.md](FASE6_SCHEDULING/07-INTEGRACION-CIERRE.md). **Fase 6 `CLOSED / APPROVED` el 2026-11-15**; los snapshots históricos y las políticas de cancelación/pago pasan explícitamente a Fase 7. |
 | Fase 7 — Appointments | **`CLOSED / APPROVED` (2026-11-21)** en [FASE7_APPOINTMENTS/00-PLAN.md](FASE7_APPOINTMENTS/00-PLAN.md): D0-1–D0-12 implementadas y aprobadas; participante XOR, idempotencia/retención guest, snapshots históricos, lifecycle/auditoría append-only, outbox transaccional, cursor HMAC y desacoplamiento con puertos (`AppointmentReviewEligibilityPort`). Se retiró el monolito `appointments.service.ts`. |
-| Fase 8 — Notifications | Deben estar definidos canales, ownership tenant/usuario, eventos que producen notificaciones, retry, idempotencia, retención y comportamiento ante fallos parciales. `NotificationService` actual no debe confundirse con el bounded context candidato `Notifications`. |
+| Fase 8 — Notifications | D8-1–D8-10 en revisión en [FASE8_NOTIFICATIONS/01-DECISIONES.md](FASE8_NOTIFICATIONS/01-DECISIONES.md): ownership, eventos/transport durable, audience user/tenant, canales/consentimiento, retry/idempotencia, retención y HTTP. El bounded context ya existe como implementación legacy; no confundirlo con `NotificationService` estático actual. |
 | Fase 9 — Reviews y Preferences | Reviews requiere decisión sobre rating derivado/proyección, moderación/eliminación, visibilidad y retención. Preferences requiere decidir si `CustomConfig` es personal, tenant-owned o dividido. Preferences puede evolucionar parcialmente después de Identity si su alcance tenant queda explícitamente pendiente. |
 | Fase 10 — Endurecimiento SaaS | Deben estar cerrados tenant resolution, retención/anonimización, auditoría administrativa, canales/eventos, storage tenant-aware, límites operativos y criterios de recuperación. |
 
