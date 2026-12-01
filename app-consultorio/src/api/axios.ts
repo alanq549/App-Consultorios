@@ -9,9 +9,13 @@ const api = axios.create({
 
 api.interceptors.request.use((config) => {
   const token = store.getState().auth.token;
+  const tenantId = import.meta.env.VITE_TENANT_ID as string | undefined;
 
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
+  }
+  if (tenantId) {
+    config.headers["X-Tenant-ID"] = tenantId;
   }
 
   return config;

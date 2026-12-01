@@ -3,13 +3,17 @@ import { Check, ChevronLeft } from "lucide-react";
 import { staticbackend } from "@/config/variables";
 
 import { useServices } from "@/hooks/Services/useServices";
-import { useCreateAppointment } from "@/hooks/appointments/useCreateAppointment";
 import type { BookingProfessional } from "@/types/professional.type";
 import type { Service } from "@/types/service.type";
 
 import { DateTimeSelector } from "./DateTimeSelector";
 import { ServiceSelector } from "./ServiceSelector";
 import toast from "react-hot-toast";
+import {
+  createBookingHold,
+  createBookingHoldCheckout,
+  createIdempotencyKey,
+} from "@/api/payments.api";
 
 interface Props {
   professional: BookingProfessional;
@@ -24,12 +28,12 @@ const minutesToTime = (min: number) => {
 
 export function BookingFlowModal({ professional, onClose }: Props) {
   const { data: services, isLoading } = useServices(professional.id);
-  const { mutate, isPending } = useCreateAppointment();
 
   const servicesList: Service[] = services ?? [];
 
   const [selectedService, setSelectedService] = useState<Service | null>(null);
   const [dateTime, setDateTime] = useState<{ date: string; startMin: number; endMin: number } | null>(null);
+  const [isRedirecting, setIsRedirecting] = useState(false);
 
   const avatarUrl = professional.avatar
     ? `${staticbackend}${professional.avatar}`
@@ -44,27 +48,24 @@ export function BookingFlowModal({ professional, onClose }: Props) {
     { n: 3, label: "Confirmar" },
   ];
 
-  const handleConfirm = () => {
+  const handleConfirm = async () => {
     if (!selectedService || !dateTime) return;
-    mutate(
-      {
+    setIsRedirecting(true);
+    try {
+      const hold = await createBookingHold({
         professionalProfileId: professional.id,
         serviceId: selectedService.id,
         date: dateTime.date,
         startMin: dateTime.startMin,
-      },
-      {
-        onSuccess: () => {
-          toast.success(`Listo ✔ Tu cita con ${professional.name} ${professional.lastName} fue agendada`);
-          onClose();
-        },
-
-        onError: (error) => {
-          toast.error("No se pudo agendar la cita");
-          console.error(error);
-        },
-      }
-    );
+        idempotencyKey: createIdempotencyKey(),
+      });
+      const checkout = await createBookingHoldCheckout(hold.id, hold.holdToken);
+      window.location.assign(checkout.checkoutUrl);
+    } catch (error) {
+      setIsRedirecting(false);
+      toast.error("No se pudo iniciar el pago seguro de la reserva");
+      console.error(error);
+    }
   };
 
   return (
@@ -198,10 +199,10 @@ export function BookingFlowModal({ professional, onClose }: Props) {
 
               <button
                 onClick={handleConfirm}
-                disabled={isPending}
+                disabled={isRedirecting}
                 className="w-full py-3.5 bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] text-white font-bold rounded-xl transition-all shadow-lg disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {isPending ? "Confirmando..." : "Confirmar cita"}
+                {isRedirecting ? "Redirigiendo a Mercado Pago..." : "Pagar y confirmar reserva"}
               </button>
 
               <button

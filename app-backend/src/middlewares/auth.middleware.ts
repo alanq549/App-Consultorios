@@ -32,6 +32,27 @@ export function authMiddleware(
   }
 }
 
+export function optionalAuthMiddleware(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  const authHeader = req.get("authorization");
+  if (!authHeader) {
+    return next();
+  }
+  if (!authHeader.startsWith("Bearer ")) {
+    return res.status(401).json({ message: "Authorization inválido" });
+  }
+
+  try {
+    req.user = accessTokenService.verify(authHeader.slice("Bearer ".length));
+    next();
+  } catch {
+    return res.status(401).json({ message: "Token inválido o expirado" });
+  }
+}
+
 /// Middleware 2: Autorización por Roles
 /// Restringe el acceso a la ruta solo para los roles especificados.
 export function authorizeRole(...allowedRoles: string[]) {

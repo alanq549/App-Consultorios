@@ -249,18 +249,22 @@ export class PrismaAppointmentOutboxDispatcher {
         RETURNING e.*
       `);
 
-      for (const row of rows) {
+      if (rows.length > 0) {
+        const attemptKeys = rows.map((row) => ({
+          eventId: row.eventId,
+          deliveryGeneration: row.deliveryGeneration,
+        }));
         await tx.outboxAttempt.updateMany({
-          where: { eventId: row.eventId, deliveryGeneration: row.deliveryGeneration, finishedAt: null },
+          where: { OR: attemptKeys, finishedAt: null },
           data: { outcome: "ABANDONED", finishedAt: now, errorCode: "LEASE_EXPIRED" },
         });
-        await tx.outboxAttempt.create({
-          data: {
+        await tx.outboxAttempt.createMany({
+          data: rows.map((row) => ({
             eventId: row.eventId,
             deliveryGeneration: row.deliveryGeneration,
             attemptNumber: row.attemptCount,
             startedAt: now,
-          },
+          })),
         });
       }
       return rows;

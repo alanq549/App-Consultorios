@@ -32,6 +32,7 @@ import { AuthService } from "@/modules/auth/auth.service";
 import IORedis from "ioredis";
 import { createAppointmentsCompositionRoot } from "@/modules/appointments/appointments.wiring";
 import { createSchedulingCompositionRoot } from "@/modules/scheduling/scheduling.wiring";
+import { createPaymentsCompositionRoot } from "@/modules/payments/payments.wiring";
 import { validateHmacConfiguration } from "@/modules/appointments/application/use-cases/idempotency/payload-hasher";
 
 // Valida claves y versión activa al cargar el composition root, antes de aceptar reservas.
@@ -185,3 +186,9 @@ export const appointmentsContainer = createAppointmentsCompositionRoot({
 // Reviews consulta elegibilidad/participación mediante el contrato de Appointments;
 // la implementación Prisma permanece dentro del adaptador de infraestructura de ese contexto.
 ReviewsService.injectAppointmentEligibility(appointmentsContainer.appointmentReviewEligibility);
+
+// ── 6. Ensamblado del Bounded Context Payments ────────────────────────────────
+export const paymentsContainer = createPaymentsCompositionRoot({
+  catalogReader: catalogContainer.catalogReader,
+});
+export const paymentRouter = paymentsContainer.paymentsRouter;

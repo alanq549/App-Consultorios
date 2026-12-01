@@ -2,7 +2,11 @@
 import { useState } from "react";
 import { ServiceSelector } from "./ServiceSelector";
 import { TimeSlotPicker } from "./TimeSlotPicker";
-import { createAppointment } from "@/api/appointment.api";
+import {
+  createBookingHold,
+  createBookingHoldCheckout,
+  createIdempotencyKey,
+} from "@/api/payments.api";
 import { staticbackend } from "@/config/variables";
 import type { Service } from "@/types/service.type";
 import type { Professional } from "@/types/professional.type";
@@ -31,6 +35,7 @@ export function BookingModal({ professional, onClose }: Props) {
   const [service, setService] = useState<Service | null>(null);
   const [date, setDate] = useState("");
   const [slot, setSlot] = useState<Slot | null>(null);
+  const [isRedirecting, setIsRedirecting] = useState(false);
 
   const avatarUrl = professional.avatar
     ? `${staticbackend}${professional.avatar}`
@@ -60,14 +65,22 @@ export function BookingModal({ professional, onClose }: Props) {
 
   const handleConfirm = async () => {
     if (!service || !date || !slot) return;
-    await createAppointment({
-      professionalProfileId: professional.id,
-      serviceId: service.id,
-      date,
-      startMin: slot.startMin,
-    });
-    alert("Cita creada 🎉");
-    onClose();
+    setIsRedirecting(true);
+    try {
+      const hold = await createBookingHold({
+        professionalProfileId: professional.id,
+        serviceId: service.id,
+        date,
+        startMin: slot.startMin,
+        idempotencyKey: createIdempotencyKey(),
+      });
+      const checkout = await createBookingHoldCheckout(hold.id, hold.holdToken);
+      window.location.assign(checkout.checkoutUrl);
+    } catch (error) {
+      setIsRedirecting(false);
+      console.error(error);
+      alert("No se pudo iniciar el pago seguro de la reserva");
+    }
   };
 
   console.log(
@@ -360,10 +373,11 @@ export function BookingModal({ professional, onClose }: Props) {
                   </button>
                   <button
                     onClick={handleConfirm}
-                    className="flex-[2] bg-blue-600 hover:bg-blue-700 text-white px-4 py-4 rounded-2xl font-black text-[11px] uppercase tracking-[0.2em] shadow-xl shadow-blue-600/30 flex items-center justify-center gap-3 transition-all active:scale-95"
+                    disabled={isRedirecting}
+                    className="flex-[2] bg-blue-600 hover:bg-blue-700 text-white px-4 py-4 rounded-2xl font-black text-[11px] uppercase tracking-[0.2em] shadow-xl shadow-blue-600/30 flex items-center justify-center gap-3 transition-all active:scale-95 disabled:opacity-50"
                   >
                     <Check size={16} strokeWidth={3} />
-                    Confirmar cita
+                    {isRedirecting ? "Redirigiendo..." : "Pagar y confirmar"}
                   </button>
                 </div>
               </div>

@@ -19,6 +19,7 @@ import {
   specialtyRouter,
   serviceOfferRouter,
   scheduleRouter,
+  paymentRouter,
 } from "@/app.wiring";
 import ReviewsRoutes from "@/modules/reviews/reviews.routes";
 import tenancyRoutes from "@/modules/tenancy/http/tenancy.routes";
@@ -62,6 +63,7 @@ app.use("/api/appointments", AppointmentRoutes);
 app.use("/api/professionals", professionalProfileRouter);
 app.use("/api/services", serviceOfferRouter);
 app.use("/api/schedules", scheduleRouter);
+app.use("/api/payments", paymentRouter);
 app.use("/api/notifications", notificationRoutes);
 app.use("/api/reviews", ReviewsRoutes);
 

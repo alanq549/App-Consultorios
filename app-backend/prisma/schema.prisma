@@ -309,6 +309,7 @@ model ProfessionalProfile {
   certificates       Certificate[]
   socialLinks        SocialLink[]
   appointments       Appointment[]
+  bookingHolds       BookingHold[]
   tenantAffiliations ProfessionalTenantAffiliation[]
 
   @@index([verificationStatus])
@@ -400,6 +401,7 @@ model Service {
   affiliation  ProfessionalTenantAffiliation? @relation(fields: [affiliationId, profileId], references: [id, professionalProfileId], onDelete: Restrict)
   specialty    Specialty                      @relation(fields: [specialtyId], references: [id])
   appointments Appointment[]
+  bookingHolds BookingHold[]
 
   /// Unicidad por afiliación (D3): permite el mismo nombre de oferta en consultorios distintos
   /// con términos comerciales independientes. Reemplaza la restricción legacy
@@ -882,4 +884,211 @@ model GuestIdempotencyRecord {
 
   @@unique([tenantId, operation, keyHash])
   @@index([expiresAt])
+}
+
+/// ── Payments / BookingHold ────────────────────────────────────────────────
+
+enum BookingHoldStatus {
+  HELD
+  EXPIRY_PENDING
+  EXPIRED
+  CONSUMED
+}
+
+enum BookingHoldPayeeScope {
+  TENANT
+  PROFESSIONAL
+}
+
+model BookingHold {
+  id                         String                @id @default(uuid())
+  professionalProfileId      Int
+  serviceId                  Int
+  civilDate                  String                // YYYY-MM-DD
+  appointmentDate            DateTime              @db.Timestamptz(3) // medianoche UTC
+  startMin                   Int
+  endMin                     Int
+  timeZone                   String
+  startsAt                   DateTime              @db.Timestamptz(3)
+  endsAt                     DateTime              @db.Timestamptz(3)
+
+  serviceNameSnapshot        String
+  serviceDescriptionSnapshot String
+  servicePriceSnapshot       Decimal               @db.Decimal(10, 2)
+  serviceCurrencySnapshot    String
+  serviceDurationMinSnapshot Int
+  professionalNameSnapshot     String?
+  professionalLastNameSnapshot String?
+  snapshotStatus             String                @default("VERIFIED")
+
+  payeeScope                 BookingHoldPayeeScope
+  payeeId                    Int
+  tenantId                   Int?
+  affiliationId              Int?
+  collectionPolicyType       String
+  collectionPolicyPrecedence String
+  collectionPolicyVersion    Int
+  collectionAccountId        String
+  collectionEffectiveFrom    DateTime              @db.Timestamptz(3)
+  collectionEffectiveTo      DateTime?             @db.Timestamptz(3)
+  collectionApprovedByActor  String?
+
+  clientUserId               Int?
+  guestName                  String?
+  guestEmail                 String?
+  guestPhone                 String?
+  guestAccessTokenHash       String?
+  idempotencyKey             String?
+  status                     BookingHoldStatus     @default(HELD)
+  heldExpiresAt              DateTime              @db.Timestamptz(3)
+  expiryPendingUntil         DateTime              @db.Timestamptz(3)
+  consumedAt                 DateTime?             @db.Timestamptz(3)
+  releasedAt                 DateTime?             @db.Timestamptz(3)
+  version                    Int                   @default(1)
+  createdAt                  DateTime              @default(now()) @db.Timestamptz(3)
+  updatedAt                  DateTime              @updatedAt @db.Timestamptz(3)
+
+  professional               ProfessionalProfile   @relation(fields: [professionalProfileId], references: [id], onDelete: Restrict)
+  service                    Service               @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  transitions                BookingHoldTransition[]
+  paymentIntent              PaymentIntent?
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([professionalProfileId, startsAt, endsAt])
+  @@index([status, heldExpiresAt])
+  @@index([status, expiryPendingUntil])
+}
+
+model BookingHoldTransition {
+  id            Int                @id @default(autoincrement())
+  holdId        String
+  fromStatus    BookingHoldStatus?
+  toStatus      BookingHoldStatus
+  action        String             @default("TRANSITION")
+  actorType     String             @default("SYSTEM")
+  actorRef      String             @default("system")
+  commandId     String?
+  reasonCode    String?
+  occurredAt    DateTime           @default(now()) @db.Timestamptz(3)
+
+  hold          BookingHold        @relation(fields: [holdId], references: [id], onDelete: Cascade)
+
+  @@index([holdId, occurredAt])
+}
+
+model PayeeConnection {
+  id                 String                @id @default(uuid())
+  payeeScope         BookingHoldPayeeScope
+  payeeId            Int
+  tenantId           Int?
+  provider           String
+  merchantId         String
+  secretVaultRef     String
+  status             String                @default("ACTIVE")
+  scopes             String[]              @default([])
+  environment        String                @default("TEST")
+  createdAt          DateTime              @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime              @updatedAt @db.Timestamptz(3)
+
+  collectionPolicies CollectionPolicy[]
+
+  @@index([payeeScope, payeeId, provider, environment, status])
+}
+
+model CollectionPolicy {
+  id                    String                @id @default(uuid())
+  tenantId              Int
+  serviceId             Int?
+  affiliationId         Int?
+  professionalProfileId Int?
+  precedence            String                // OFFERING | AFFILIATION_PROFESSIONAL | TENANT
+  policyType            String                // TENANT_COLLECTS | PROFESSIONAL_COLLECTS
+  policyVersion         Int                   @default(1)
+  payeeScope            BookingHoldPayeeScope
+  payeeId               Int
+  payeeConnectionId     String
+  effectiveFrom         DateTime              @db.Timestamptz(3)
+  effectiveTo           DateTime?             @db.Timestamptz(3)
+  approvedByActorRef    String?
+  isActive              Boolean               @default(true)
+  createdAt             DateTime              @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime              @updatedAt @db.Timestamptz(3)
+
+  payeeConnection       PayeeConnection       @relation(fields: [payeeConnectionId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, isActive, effectiveFrom])
+  @@index([serviceId, tenantId, isActive])
+  @@index([affiliationId, professionalProfileId, isActive])
+}
+
+model PaymentIntent {
+  id                         String                @id @default(uuid())
+  bookingHoldId              String?               @unique
+  appointmentId              Int?
+  tenantId                   Int
+  affiliationId              Int?
+  professionalProfileId      Int?
+  payeeScope                 BookingHoldPayeeScope
+  payeeId                    Int
+  provider                   String?
+  merchantConnectionRef      String?
+  collectionPolicyType       String?
+  collectionPolicyPrecedence String?
+  collectionPolicyVersion    Int?
+  collectionAccountId        String?
+  collectionEffectiveFrom   DateTime?              @db.Timestamptz(3)
+  collectionEffectiveTo     DateTime?              @db.Timestamptz(3)
+  collectionApprovedByActor String?
+  amount                     Decimal               @db.Decimal(10, 2)
+  currency                   String
+  eligibilityStatus          String                @default("OPEN")
+  expiresAt                  DateTime?              @db.Timestamptz(3)
+  version                    Int                   @default(1)
+  createdAt                  DateTime              @default(now()) @db.Timestamptz(3)
+  updatedAt                  DateTime              @updatedAt @db.Timestamptz(3)
+
+  bookingHold       BookingHold?          @relation(fields: [bookingHoldId], references: [id], onDelete: SetNull)
+  attempts          PaymentAttempt[]
+}
+
+model PaymentAttempt {
+  id                   String        @id @default(uuid())
+  paymentIntentId      String
+  provider             String
+  providerPaymentId    String?
+  providerPreferenceId String?
+  idempotencyKey       String?       @unique
+  requestFingerprint   String?
+  externalReference    String?
+  checkoutUrl          String?
+  sanitizedErrorCode   String?
+  status               String        @default("CREATING")
+  approvedAt           DateTime?     @db.Timestamptz(3)
+  createdAt            DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime      @updatedAt @db.Timestamptz(3)
+
+  paymentIntent        PaymentIntent @relation(fields: [paymentIntentId], references: [id], onDelete: Cascade)
+
+  @@index([paymentIntentId, createdAt])
+  @@unique([provider, providerPaymentId])
+  @@unique([externalReference])
+}
+
+model PaymentWebhookInbox {
+  id                 Int       @id @default(autoincrement())
+  provider           String
+  eventId            String
+  providerPaymentId  String
+  connectionId       String
+  requestId          String
+  action             String
+  payloadHash        String
+  status             String    @default("RECEIVED")
+  lastErrorCode      String?
+  receivedAt         DateTime  @default(now()) @db.Timestamptz(3)
+  processedAt        DateTime? @db.Timestamptz(3)
+
+  @@unique([provider, eventId])
+  @@index([status, receivedAt])
+  @@index([providerPaymentId])
 }

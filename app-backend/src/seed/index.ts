@@ -3,6 +3,7 @@ import { seedClients } from "./client.seed";
 import { seedProfessionals } from "./professional.seed";
 import { seedSchedules } from "./schedule.seed";
 import { seedSpecialties } from "./specialty.seed";
+import { seedPaymentsSandbox } from "./payments-sandbox.seed";
 // import { seedRoles } from './roles.seed';
 // import { seedUsers } from './users.seed';
 
@@ -15,6 +16,9 @@ export const runSeeds = async () => {
     await seedProfessionals();
     await seedSchedules();
     await seedClients();
+    if (process.env.PAYMENTS_SANDBOX_SEED === "true") {
+      await seedPaymentsSandbox();
+    }
   } catch (err) {
     console.error("❌ Error crítico ejecutando seeds:", err);
     throw err; // Propagar para detener el arranque del servidor
