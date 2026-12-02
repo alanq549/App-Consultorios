@@ -271,7 +271,11 @@ export class CreateBookingHoldCheckoutUseCase {
             replayed: true,
           };
         }
-        if (existing.attemptStatus !== "REJECTED" && existing.attemptStatus !== "CANCELLED") {
+        if (
+          existing.attemptStatus !== "REJECTED" &&
+          existing.attemptStatus !== "CANCELLED" &&
+          existing.attemptStatus !== "EXPIRED"
+        ) {
           throw new AppError(
             "El resultado del checkout está pendiente de conciliación; no se creará otra preferencia.",
             409,
@@ -346,7 +350,7 @@ export class CreateBookingHoldCheckoutUseCase {
         merchantConnectionRef: connection.id,
         externalReference: attemptSeed.externalReference,
         expiresAt: transactionResult.hold.heldExpiresAt,
-        backUrls: config.backUrls,
+        backUrls: this.backUrlsForHold(config.backUrls, transactionResult.hold.id),
         notificationUrl: this.notificationUrlForConnection(
           config.notificationUrl,
           connection.id,
@@ -460,13 +464,23 @@ export class CreateBookingHoldCheckoutUseCase {
     }
   }
 
+  private backUrlsForHold(
+    backUrls: CheckoutConfiguration["backUrls"],
+    holdId: string,
+  ): CheckoutConfiguration["backUrls"] {
+    return Object.fromEntries(
+      Object.entries(backUrls).map(([result, value]) => {
+        const url = new URL(value);
+        url.searchParams.set("hold_id", holdId);
+        return [result, url.toString()];
+      }),
+    ) as CheckoutConfiguration["backUrls"];
+  }
+
   private notificationUrlForConnection(baseUrl: string, connectionId: string, secret: string): string {
     const url = new URL(baseUrl);
-    url.searchParams.set("connection_id", connectionId);
-    url.searchParams.set(
-      "connection_sig",
-      createHmac("sha256", secret).update(`connection_id:${connectionId};`).digest("hex"),
-    );
+    const signature = createHmac("sha256", secret).update(`connection_id:${connectionId};`).digest("hex");
+    url.pathname = `${url.pathname.replace(/\/$/, "")}/${encodeURIComponent(connectionId)}/${signature}`;
     return url.toString();
   }
 

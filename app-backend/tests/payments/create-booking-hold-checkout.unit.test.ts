@@ -236,12 +236,12 @@ describe("CreateBookingHoldCheckoutUseCase", () => {
         currency: "MXN",
         merchantConnectionRef: "connection-test-1",
         backUrls: {
-          success: "http://localhost:5173/payments/checkout/return?result=success",
-          pending: "http://localhost:5173/payments/checkout/return?result=pending",
-          failure: "http://localhost:5173/payments/checkout/return?result=failure",
+          success: "http://localhost:5173/payments/checkout/return?result=success&hold_id=hold-test-1",
+          pending: "http://localhost:5173/payments/checkout/return?result=pending&hold_id=hold-test-1",
+          failure: "http://localhost:5173/payments/checkout/return?result=failure&hold_id=hold-test-1",
         },
         notificationUrl: expect.stringMatching(
-          /^https:\/\/api\.example\.test\/api\/payments\/webhooks\/mercado-pago\?connection_id=connection-test-1&connection_sig=[a-f0-9]{64}$/,
+          /^https:\/\/api\.example\.test\/api\/payments\/webhooks\/mercado-pago\/connection-test-1\/[a-f0-9]{64}$/,
         ),
       }),
       expect.any(String),

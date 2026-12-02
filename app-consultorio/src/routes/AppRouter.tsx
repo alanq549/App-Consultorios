@@ -1,6 +1,7 @@
 // src/routes/AppRouter.tsx
 import { Routes, Route, Navigate } from "react-router-dom";
 import { HomePage } from "@/features/public-site/pages/HomePage";
+import CheckoutReturnPage from "@/features/payments/pages/CheckoutReturnPage";
 import NotFound from "../pages/NotFound";
 import { LoginPage } from "@/features/auth/pages/LoginPage";
 import { RegisterPage } from "@/features/auth/pages/RegisterPage";
@@ -50,6 +51,7 @@ export default function AppRouter() {
       <Route path="/verify" element={<VerifyPage />} />
       <Route path="/reset-password" element={<ResetPasswordPage />} />
       <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+      <Route path="/payments/checkout/return" element={<CheckoutReturnPage />} />
       {/* Layout base (Theme, estilos globales) */}
       <Route element={<AppLayout />}>
         {/* Públicas */}

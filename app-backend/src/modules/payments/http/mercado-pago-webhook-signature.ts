@@ -19,6 +19,7 @@ function firstString(value: unknown): string | null {
 
 export function parseMercadoPagoWebhookNotification(
   request: Pick<Request, "body" | "query" | "headers">,
+  route: { connectionId: string; connectionSignature: string },
 ): MercadoPagoWebhookNotification | null {
   const body = request.body && typeof request.body === "object" ? request.body : {};
   const data = body.data && typeof body.data === "object" ? body.data : {};
@@ -27,8 +28,8 @@ export function parseMercadoPagoWebhookNotification(
     firstString(request.query.id) ??
     firstString(data.id);
   const requestId = firstString(request.headers["x-request-id"]);
-  const connectionId = firstString(request.query.connection_id);
-  const connectionSignature = firstString(request.query.connection_sig);
+  const connectionId = firstString(route.connectionId);
+  const connectionSignature = firstString(route.connectionSignature);
   const action = firstString(body.action) ?? firstString(request.query.action) ?? "payment.updated";
   const eventId = firstString(body.id) ?? requestId;
 

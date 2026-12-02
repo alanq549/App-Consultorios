@@ -1448,6 +1448,15 @@ describe("Payments Application — BookingHold Use Cases & Concurrency", () => {
           }),
           { status: 201 },
         ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: "pref-sandbox-https",
+            init_point: "https://www.mercadopago.com.mx/checkout/v1/redirect?pref_id=pref-sandbox-https",
+          }),
+          { status: 201 },
+        ),
       );
     const input = {
       intentId: "intent-1",
@@ -1493,6 +1502,7 @@ describe("Payments Application — BookingHold Use Cases & Concurrency", () => {
         currency_id: "MXN",
       });
       expect(requestBody.back_urls).toEqual(input.backUrls);
+      expect(requestBody.auto_return).toBeUndefined();
       expect(requestBody.notification_url).toBe(input.notificationUrl);
 
       const uncertain = await provider.createCheckout(input, "stable-key", {
@@ -1508,6 +1518,22 @@ describe("Payments Application — BookingHold Use Cases & Concurrency", () => {
         environment: "TEST",
       });
       expect(invalidUrl.status).toBe("OUTCOME_UNKNOWN");
+
+      const httpsCreated = await provider.createCheckout(
+        {
+          ...input,
+          backUrls: {
+            success: "https://app.example.test/payments/checkout/return?result=success",
+            pending: "https://app.example.test/payments/checkout/return?result=pending",
+            failure: "https://app.example.test/payments/checkout/return?result=failure",
+          },
+        },
+        "stable-key-https",
+        { payeeScope: "TENANT", payeeId: 1, environment: "TEST" },
+      );
+      expect(httpsCreated.status).toBe("CREATED");
+      const httpsBody = JSON.parse(String(fetchSpy.mock.calls[3][1]?.body));
+      expect(httpsBody.auto_return).toBe("approved");
     } finally {
       fetchSpy.mockRestore();
     }

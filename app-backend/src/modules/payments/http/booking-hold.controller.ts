@@ -8,6 +8,7 @@ import {
   hashGuestHoldToken,
 } from "./guest-hold-token";
 import type { CreateBookingHoldCheckoutUseCase } from "../application/use-cases/create-booking-hold-checkout.use-case";
+import type { PaymentCheckoutRepositoryPort } from "../application/ports/payment-checkout-repository.port";
 
 const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
@@ -33,6 +34,7 @@ export class BookingHoldController {
     private readonly createHoldUseCase: CreateBookingHoldUseCase,
     private readonly holdRepository: BookingHoldRepositoryPort,
     private readonly checkoutUseCase?: CreateBookingHoldCheckoutUseCase,
+    private readonly paymentCheckoutRepository?: PaymentCheckoutRepositoryPort,
   ) {}
 
   create = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -164,6 +166,7 @@ export class BookingHoldController {
         }
       }
 
+      const paymentAttempt = await this.paymentCheckoutRepository?.findLatestForBookingHold(hold.id);
       res.status(200).json({
         success: true,
         data: {
@@ -176,6 +179,10 @@ export class BookingHoldController {
           releasedAt: hold.releasedAt?.toISOString() ?? null,
           slot: hold.slot,
           commercialSnapshot: hold.commercialSnapshot,
+          payment: paymentAttempt ? {
+            attemptStatus: paymentAttempt.attemptStatus,
+            eligibilityStatus: paymentAttempt.eligibilityStatus,
+          } : null,
         },
       });
     } catch (err) {

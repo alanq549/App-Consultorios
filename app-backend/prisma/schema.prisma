@@ -38,6 +38,7 @@ model User {
 
   affiliationAuditHoldsRequested ProfessionalAffiliationAuditHold[] @relation("AuditHoldRequestedBy")
   affiliationAuditHoldsReleased  ProfessionalAffiliationAuditHold[] @relation("AuditHoldReleasedBy")
+  paymentAttemptResolutionAudits PaymentAttemptResolutionAudit[]
 
   @@index([role])
 }
@@ -1049,6 +1050,7 @@ model PaymentIntent {
 
   bookingHold       BookingHold?          @relation(fields: [bookingHoldId], references: [id], onDelete: SetNull)
   attempts          PaymentAttempt[]
+  reconciliationAudits PaymentAttemptResolutionAudit[]
 }
 
 model PaymentAttempt {
@@ -1068,10 +1070,28 @@ model PaymentAttempt {
   updatedAt            DateTime      @updatedAt @db.Timestamptz(3)
 
   paymentIntent        PaymentIntent @relation(fields: [paymentIntentId], references: [id], onDelete: Cascade)
+  reconciliationAudits PaymentAttemptResolutionAudit[]
 
   @@index([paymentIntentId, createdAt])
   @@unique([provider, providerPaymentId])
   @@unique([externalReference])
+}
+
+model PaymentAttemptResolutionAudit {
+  id             Int           @id @default(autoincrement())
+  paymentAttemptId String
+  paymentIntentId  String
+  actorUserId    Int
+  action         String
+  evidence       String
+  occurredAt     DateTime      @default(now()) @db.Timestamptz(3)
+
+  paymentAttempt PaymentAttempt @relation(fields: [paymentAttemptId], references: [id], onDelete: Restrict)
+  paymentIntent  PaymentIntent  @relation(fields: [paymentIntentId], references: [id], onDelete: Restrict)
+  actor          User           @relation(fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([paymentAttemptId, occurredAt])
+  @@index([paymentIntentId, occurredAt])
 }
 
 model PaymentWebhookInbox {

@@ -10,7 +10,10 @@ export class MercadoPagoWebhookController {
   constructor(private readonly processor: MercadoPagoWebhookProcessorPort) {}
 
   handle = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    const notification = parseMercadoPagoWebhookNotification(req);
+    const notification = parseMercadoPagoWebhookNotification(req, {
+      connectionId: req.params.connectionId,
+      connectionSignature: req.params.connectionSignature,
+    });
     if (!notification) {
       res.status(400).json({ success: false, message: "Notificación de Mercado Pago inválida." });
       return;

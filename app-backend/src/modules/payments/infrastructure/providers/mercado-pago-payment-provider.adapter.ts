@@ -124,6 +124,15 @@ export class MercadoPagoPaymentProviderAdapter implements PaymentProviderPort {
       };
     }
 
+    let useAutoReturn = false;
+    if (input.backUrls?.success) {
+      try {
+        useAutoReturn = new URL(input.backUrls.success).protocol === "https:";
+      } catch {
+        useAutoReturn = false;
+      }
+    }
+
     try {
       const response = await fetch(`${this.baseUrl}/checkout/preferences`, {
         method: "POST",
@@ -147,6 +156,7 @@ export class MercadoPagoPaymentProviderAdapter implements PaymentProviderPort {
           expiration_date_to: input.expiresAt.toISOString(),
           payer: input.payerEmail ? { email: input.payerEmail } : undefined,
           back_urls: input.backUrls,
+          ...(useAutoReturn ? { auto_return: "approved" } : {}),
           notification_url: input.notificationUrl,
         }),
       });

@@ -3,10 +3,11 @@ import { useState } from "react";
 import { ServiceSelector } from "./ServiceSelector";
 import { TimeSlotPicker } from "./TimeSlotPicker";
 import {
-  createBookingHold,
+  createOrResumeBookingHold,
   createBookingHoldCheckout,
-  createIdempotencyKey,
+  forgetBookingHoldAttempt,
 } from "@/api/payments.api";
+import { useAppSelector } from "@/hooks/auth/useRedux";
 import { staticbackend } from "@/config/variables";
 import type { Service } from "@/types/service.type";
 import type { Professional } from "@/types/professional.type";
@@ -36,6 +37,7 @@ export function BookingModal({ professional, onClose }: Props) {
   const [date, setDate] = useState("");
   const [slot, setSlot] = useState<Slot | null>(null);
   const [isRedirecting, setIsRedirecting] = useState(false);
+  const user = useAppSelector((state) => state.auth.user);
 
   const avatarUrl = professional.avatar
     ? `${staticbackend}${professional.avatar}`
@@ -66,14 +68,26 @@ export function BookingModal({ professional, onClose }: Props) {
   const handleConfirm = async () => {
     if (!service || !date || !slot) return;
     setIsRedirecting(true);
+    const holdRequest = {
+      professionalProfileId: professional.id,
+      serviceId: service.id,
+      date,
+      startMin: slot.startMin,
+    };
+    const attemptScope = user ? `${user.role}:${user.id}` : "guest";
     try {
-      const hold = await createBookingHold({
-        professionalProfileId: professional.id,
-        serviceId: service.id,
-        date,
-        startMin: slot.startMin,
-        idempotencyKey: createIdempotencyKey(),
-      });
+      const hold = await createOrResumeBookingHold(holdRequest, attemptScope);
+      if (hold.status === "CONSUMED" || hold.status === "EXPIRED") {
+        forgetBookingHoldAttempt(holdRequest, attemptScope);
+        alert("Esta retención ya terminó. Revisa la disponibilidad y vuelve a elegir el horario.");
+        setIsRedirecting(false);
+        return;
+      }
+      if (hold.status !== "HELD") {
+        alert("La reserva sigue en conciliación. Consulta su estado antes de volver a pagar.");
+        setIsRedirecting(false);
+        return;
+      }
       const checkout = await createBookingHoldCheckout(hold.id, hold.holdToken);
       window.location.assign(checkout.checkoutUrl);
     } catch (error) {

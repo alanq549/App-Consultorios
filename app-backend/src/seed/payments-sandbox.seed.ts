@@ -118,9 +118,11 @@ export async function seedPaymentsSandbox(): Promise<void> {
     const professional = await tx.user.findUnique({
       where: { email: "juan.cardiologo@test.com" },
       select: {
+        id: true,
         professionalProfile: {
           select: {
             id: true,
+            description: true,
             specialties: {
               where: { status: "APPROVED" },
               select: { specialtyId: true },
@@ -133,11 +135,27 @@ export async function seedPaymentsSandbox(): Promise<void> {
     const professionalProfile = professional?.professionalProfile;
     const specialtyId = professionalProfile?.specialties[0]?.specialtyId;
 
-    if (!professionalProfile || !specialtyId) {
+    if (!professional || !professionalProfile || !specialtyId) {
       throw new Error(
         "El seed sandbox requiere el perfil aprobado juan.cardiologo@test.com.",
       );
     }
+
+    await tx.tenantMembership.upsert({
+      where: {
+        userId_tenantId: {
+          userId: professional.id,
+          tenantId: tenant.id,
+        },
+      },
+      update: { status: "ACTIVE" },
+      create: {
+        userId: professional.id,
+        tenantId: tenant.id,
+        role: "MEMBER",
+        status: "ACTIVE",
+      },
+    });
 
     const affiliation = await tx.professionalTenantAffiliation.upsert({
       where: {
@@ -153,6 +171,34 @@ export async function seedPaymentsSandbox(): Promise<void> {
         status: "ACTIVE",
       },
     });
+
+    const approvedRevision = await tx.professionalAffiliationRevision.findFirst({
+      where: {
+        affiliationId: affiliation.id,
+        status: "APPROVED",
+      },
+      select: { id: true },
+    });
+    if (!approvedRevision) {
+      const latestRevision = await tx.professionalAffiliationRevision.findFirst({
+        where: { affiliationId: affiliation.id },
+        orderBy: { revisionNumber: "desc" },
+        select: { revisionNumber: true },
+      });
+      await tx.professionalAffiliationRevision.create({
+        data: {
+          affiliationId: affiliation.id,
+          revisionNumber: (latestRevision?.revisionNumber ?? 0) + 1,
+          status: "APPROVED",
+          description:
+            professionalProfile.description ||
+            "Especialista en cardiología (Sandbox Mercado Pago)",
+          submittedByUserId: professional.id,
+          reviewedByUserId: professional.id,
+          reviewedAt: new Date(),
+        },
+      });
+    }
 
     const sandboxServiceName = "Consulta Sandbox Mercado Pago";
     const existingService = await tx.service.findFirst({

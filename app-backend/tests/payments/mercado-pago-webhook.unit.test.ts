@@ -35,14 +35,14 @@ describe("Mercado Pago webhook authentication", () => {
   });
 
   it("extracts event, payment, request, and merchant connection identifiers", () => {
-    const notification = parseMercadoPagoWebhookNotification({
+      const notification = parseMercadoPagoWebhookNotification({
       body: { id: "event-1", action: "payment.updated", data: { id: paymentId } },
-      query: {
-        connection_id: "connection-1",
-        connection_sig: createMercadoPagoConnectionSignature("connection-1", secret),
-      },
+      query: {},
       headers: { "x-request-id": requestId },
-    } as never);
+    } as never, {
+      connectionId: "connection-1",
+      connectionSignature: createMercadoPagoConnectionSignature("connection-1", secret),
+    });
 
     expect(notification).toMatchObject({
       eventId: "connection-1:event-1",
@@ -64,10 +64,11 @@ describe("Mercado Pago webhook authentication", () => {
     const next = vi.fn();
     const req = {
       body: { id: "event-1", action: "payment.updated", data: { id: paymentId } },
-      query: {
-        connection_id: "connection-1",
-        connection_sig: createMercadoPagoConnectionSignature("connection-1", secret),
+      params: {
+        connectionId: "connection-1",
+        connectionSignature: createMercadoPagoConnectionSignature("connection-1", secret),
       },
+      query: {},
       headers: { "x-request-id": requestId },
       header: (name: string) => name === "x-signature" ? signatureFor() : undefined,
     };

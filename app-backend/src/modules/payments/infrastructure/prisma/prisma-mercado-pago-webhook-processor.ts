@@ -5,6 +5,7 @@ import type { ConsumeBookingHoldUseCase } from "../../application/use-cases/cons
 import type { MercadoPagoWebhookProcessorPort } from "../../application/ports/mercado-pago-webhook-processor.port";
 import type { PaymentProviderPort, ProviderPaymentSnapshot } from "../../application/ports/payment-provider.port";
 import type { MercadoPagoWebhookNotification } from "../../http/mercado-pago-webhook-signature";
+import type { BookingHoldSlotLockPort } from "../../application/ports/booking-hold-slot-lock.port";
 
 const FINAL_INBOX_STATUSES = new Set(["PROCESSED", "RECONCILIATION_REQUIRED"]);
 
@@ -13,6 +14,7 @@ export class PrismaMercadoPagoWebhookProcessor implements MercadoPagoWebhookProc
     private readonly provider: PaymentProviderPort,
     private readonly consumeHold: ConsumeBookingHoldUseCase,
     private readonly client: PrismaClient = prisma,
+    private readonly slotLock?: BookingHoldSlotLockPort,
     private readonly now: () => Date = () => new Date(),
   ) {}
 
@@ -245,10 +247,13 @@ export class PrismaMercadoPagoWebhookProcessor implements MercadoPagoWebhookProc
   ): Promise<void> {
     const needsReconciliation = payment.status === "IN_MEDIATION";
     await this.client.$transaction(async (tx) => {
-      const current = await tx.paymentAttempt.findUniqueOrThrow({
+      const attempt = await tx.paymentAttempt.findUniqueOrThrow({
         where: { id: attemptId },
-        select: { status: true },
+        select: { status: true, paymentIntent: { select: { bookingHold: { select: { professionalProfileId: true, serviceId: true } } } } },
       });
+      const slot = attempt.paymentIntent.bookingHold;
+      if (slot && this.slotLock) await this.slotLock.lockSlotForHold(slot.professionalProfileId, slot.serviceId, createPrismaTransactionContext(tx));
+      const current = await tx.paymentAttempt.findUniqueOrThrow({ where: { id: attemptId }, select: { status: true } });
       if (current.status === "APPROVED") {
         await tx.paymentIntent.update({
           where: { id: intentId },
@@ -299,7 +304,16 @@ export class PrismaMercadoPagoWebhookProcessor implements MercadoPagoWebhookProc
     payment?: ProviderPaymentSnapshot,
   ): Promise<void> {
     await this.client.$transaction(async (tx) => {
+      if (attemptId && this.slotLock) {
+        const attempt = await tx.paymentAttempt.findUnique({
+          where: { id: attemptId },
+          select: { paymentIntent: { select: { bookingHold: { select: { professionalProfileId: true, serviceId: true } } } } },
+        });
+        const slot = attempt?.paymentIntent.bookingHold;
+        if (slot) await this.slotLock.lockSlotForHold(slot.professionalProfileId, slot.serviceId, createPrismaTransactionContext(tx));
+      }
       if (attemptId) {
+        // The shared slot lock serializes this transition with checkout replay.
         await tx.paymentAttempt.updateMany({
           where: { id: attemptId, status: { in: ["CREATING", "PENDING", "OUTCOME_UNKNOWN"] } },
           data: {

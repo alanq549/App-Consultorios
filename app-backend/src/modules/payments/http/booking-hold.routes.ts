@@ -18,7 +18,7 @@ export function createBookingHoldRouter(controller: BookingHoldController): Rout
     optionalAuthMiddleware,
     controller.createCheckout,
   );
-  router.get("/holds/:id", resolvePublicTenantMiddleware(), controller.getById);
+  router.get("/holds/:id", resolvePublicTenantMiddleware(), optionalAuthMiddleware, controller.getById);
 
   return router;
 }

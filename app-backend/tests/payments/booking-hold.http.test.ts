@@ -264,10 +264,18 @@ describe("Payments HTTP — BookingHold Controller & Routes", () => {
     const repoMock = {
       findHoldById: vi.fn().mockResolvedValue(holdMock),
     } as unknown as BookingHoldRepositoryPort;
+    const paymentCheckoutRepository = {
+      findLatestForBookingHold: vi.fn().mockResolvedValue({
+        intentId: "intent-1", eligibilityStatus: "OPEN", attemptId: "attempt-1",
+        attemptStatus: "REJECTED", preferenceId: null, checkoutUrl: null,
+      }),
+    } as unknown as import("@/modules/payments/application/ports/payment-checkout-repository.port").PaymentCheckoutRepositoryPort;
 
     const controller = new BookingHoldController(
       {} as CreateBookingHoldUseCase,
       repoMock,
+      undefined,
+      paymentCheckoutRepository,
     );
 
     // Usar el id como token NO debe funcionar
@@ -290,6 +298,7 @@ describe("Payments HTTP — BookingHold Controller & Routes", () => {
     expect(pipeline.getBody().success).toBe(true);
     expect(pipeline.getBody().data.id).toBe("hold-existing-uuid");
     expect(pipeline.getBody().data.status).toBe("HELD");
+    expect(pipeline.getBody().data.payment).toEqual({ attemptStatus: "REJECTED", eligibilityStatus: "OPEN" });
   });
 
   it("GET /holds/:id rechaza con 401 a un usuario autenticado si intenta leer un hold guest sin X-Hold-Token", async () => {

@@ -24,6 +24,10 @@ import { MercadoPagoWebhookController } from "./http/mercado-pago-webhook.contro
 import { PrismaMercadoPagoWebhookProcessor } from "./infrastructure/prisma/prisma-mercado-pago-webhook-processor";
 import type { CatalogReaderPort } from "./application/ports/catalog-reader.port";
 import type { PaymentProviderPort } from "./application/ports/payment-provider.port";
+import { ResolveUnknownCheckoutUseCase } from "./application/use-cases/resolve-unknown-checkout.use-case";
+import { PrismaUnknownCheckoutResolutionRepository } from "./infrastructure/prisma/prisma-unknown-checkout-resolution-repository";
+import { UnknownCheckoutResolutionController } from "./http/unknown-checkout-resolution.controller";
+import { authMiddleware, authorizeRole } from "@/middlewares/auth.middleware";
 
 export interface PaymentsCompositionRootOptions {
   client?: PrismaClient;
@@ -92,19 +96,29 @@ export function createPaymentsCompositionRoot(options?: PaymentsCompositionRootO
     paymentProvider,
     consumeBookingHoldUseCase,
     client,
+    slotLock,
   );
   const webhookController = new MercadoPagoWebhookController(webhookProcessor);
+  const unknownCheckoutResolutionRepository = new PrismaUnknownCheckoutResolutionRepository();
+  const resolveUnknownCheckoutUseCase = new ResolveUnknownCheckoutUseCase(
+    slotLock,
+    unitOfWork,
+    unknownCheckoutResolutionRepository,
+  );
+  const unknownCheckoutResolutionController = new UnknownCheckoutResolutionController(resolveUnknownCheckoutUseCase);
 
   const bookingHoldController = new BookingHoldController(
     createBookingHoldUseCase,
     holdRepository,
     createBookingHoldCheckoutUseCase,
+    paymentCheckoutRepository,
   );
 
   const bookingHoldRouter = createBookingHoldRouter(bookingHoldController);
   const paymentsRouter = Router();
   paymentsRouter.use(bookingHoldRouter);
-  paymentsRouter.post("/webhooks/mercado-pago", webhookController.handle);
+  paymentsRouter.post("/admin/attempts/:attemptId/resolve-unknown", authMiddleware, authorizeRole("ADMIN"), unknownCheckoutResolutionController.handle);
+  paymentsRouter.post("/webhooks/mercado-pago/:connectionId/:connectionSignature", webhookController.handle);
 
   return {
     holdRepository,
@@ -123,6 +137,8 @@ export function createPaymentsCompositionRoot(options?: PaymentsCompositionRootO
     bookingHoldRouter,
     webhookProcessor,
     webhookController,
+    resolveUnknownCheckoutUseCase,
+    unknownCheckoutResolutionController,
     paymentsRouter,
   };
 }
