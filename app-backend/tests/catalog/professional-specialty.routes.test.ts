@@ -63,6 +63,11 @@ describe("Professional Specialty Routes & Authorization (Misión 2 - Fase 5)", (
   it("createAdminRouter ensambla la ruta de revisión delegando al controlador inyectado (P2 - Finding 5)", () => {
     const adminRouter = createAdminRouter({
       professionalSpecialtyController: mockController,
+      notificationPublisher: {
+        notifyWelcome: vi.fn(), notifyReview: vi.fn(), notifyProfileApproved: vi.fn(), notifyProfileRejected: vi.fn(),
+        notifyProfileSuspended: vi.fn(), notifySpecialtyRequested: vi.fn(), notifySpecialtyApproved: vi.fn(),
+        notifySpecialtyRejected: vi.fn(), notifySpecialtySuspended: vi.fn(),
+      },
     });
 
     const routeSpecs = adminRouter.stack

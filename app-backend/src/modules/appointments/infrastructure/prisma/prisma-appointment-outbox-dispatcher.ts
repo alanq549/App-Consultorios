@@ -152,8 +152,12 @@ export class PrismaAppointmentOutboxDispatcher {
       try {
         await this.publisher.publish(event);
         if (leaseLost) throw new Error("OUTBOX_LEASE_FENCED");
-        const delivered = await this.finishSuccess(event);
-        if (delivered) result.delivered += 1;
+        const disposition = await this.finishSuccess(event);
+        if (disposition === "DELIVERED") result.delivered += 1;
+        if (disposition === "QUARANTINED") {
+          result.deadLettered += 1;
+          this.alert("[Outbox] notification event quarantined", { eventId: event.eventId, aggregateId: event.aggregateId, errorCode: "NOTIFICATION_EVENT_QUARANTINED" });
+        }
       } catch (error) {
         const disposition = await this.finishFailure(event, error);
         if (disposition === "RETRIED") result.retried += 1;
@@ -280,13 +284,26 @@ export class PrismaAppointmentOutboxDispatcher {
     return result.count === 1;
   }
 
-  private async finishSuccess(event: ClaimedEvent): Promise<boolean> {
+  private async finishSuccess(event: ClaimedEvent): Promise<"FENCED" | "DELIVERED" | "QUARANTINED"> {
     const now = new Date();
     return this.client.$transaction(async (tx) => {
       const current = await tx.appointmentOutboxEvent.findUnique({ where: { id: event.id } });
-      if (!ownsLease(current, event.leaseToken, now)) return false;
+      if (!ownsLease(current, event.leaseToken, now)) return "FENCED";
 
-      await this.notificationConsumer.consume(event, createPrismaTransactionContext(tx));
+      const disposition = await this.notificationConsumer.consume(event, createPrismaTransactionContext(tx));
+      if (disposition === "QUARANTINED") {
+        const attempt = await tx.outboxAttempt.updateMany({
+          where: { eventId: event.eventId, deliveryGeneration: event.deliveryGeneration, attemptNumber: event.attemptCount, outcome: "STARTED" },
+          data: { outcome: "FAILED", finishedAt: now, errorCode: "NOTIFICATION_EVENT_QUARANTINED" },
+        });
+        if (attempt.count !== 1) throw new Error("OUTBOX_ATTEMPT_FENCED");
+        const dead = await tx.appointmentOutboxEvent.updateMany({
+          where: { id: event.id, status: "LEASED", leaseToken: event.leaseToken, leaseUntil: { gt: now } },
+          data: { status: "DEAD", deadLetterAt: now, lastErrorCode: "NOTIFICATION_EVENT_QUARANTINED", leaseToken: null, leaseUntil: null },
+        });
+        if (dead.count !== 1) throw new Error("OUTBOX_LEASE_FENCED");
+        return "QUARANTINED";
+      }
       const attempt = await tx.outboxAttempt.updateMany({
         where: {
           eventId: event.eventId,
@@ -309,7 +326,7 @@ export class PrismaAppointmentOutboxDispatcher {
         },
       });
       if (updated.count !== 1) throw new Error("OUTBOX_LEASE_FENCED");
-      return true;
+      return "DELIVERED";
     });
   }
 

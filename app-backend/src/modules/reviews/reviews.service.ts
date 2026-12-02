@@ -1,10 +1,11 @@
 import prisma from "@/shared/database/prisma";
 import { CreateReviewInput } from "./reviews.dto";
 import { Prisma } from "@prisma/client";
-import { NotificationService } from "../notifications/notifications.service";
+import type { NotificationEventPublisherPort } from "@/modules/notifications/application/ports/notification-event-publisher.port";
 import { AppError } from "@/shared/errors/AppError";
 import { PrismaActiveAffiliationChecker } from "@/modules/profiles/affiliations/infrastructure/prisma/prisma-active-affiliation-checker";
 import type { AppointmentReviewEligibilityPort } from "@/modules/appointments/application/ports/appointment-review-eligibility.port";
+import { createPrismaTransactionContext } from "@/shared/database/prisma-transaction-context";
 
 /// Alcance multi-tenant de las reseñas: `Review` no guarda `tenantId`, así que la pertenencia del
 /// profesional al tenant solicitado se deriva de su afiliación activa. Las superficies por
@@ -15,9 +16,14 @@ const activeAffiliationChecker = new PrismaActiveAffiliationChecker();
 
 export class ReviewsService {
   private static appointmentEligibility?: AppointmentReviewEligibilityPort;
+  private static notificationPublisher?: NotificationEventPublisherPort;
 
   static injectAppointmentEligibility(port: AppointmentReviewEligibilityPort): void {
     this.appointmentEligibility = port;
+  }
+
+  static injectNotificationPublisher(port: NotificationEventPublisherPort): void {
+    this.notificationPublisher = port;
   }
 
   private static getAppointmentEligibility(): AppointmentReviewEligibilityPort {
@@ -55,19 +61,15 @@ export class ReviewsService {
       data.rating,
     );
 
-    return review;
-  });
-
-  // La notificación es best-effort: la reseña y el rating ya quedaron confirmados en la
-  // transacción y no deben revertirse (ni devolver error al cliente) si falla el aviso.
-  try {
-    await NotificationService.notifyReview(
+    if (!this.notificationPublisher) throw new Error("El publisher de Notifications no está configurado.");
+    await this.notificationPublisher.notifyReview(
       appointment.professionalUserId,
       appointment.appointmentId,
+      createPrismaTransactionContext(tx),
     );
-  } catch (error) {
-    console.error("No se pudo notificar la nueva reseña al profesional", error);
-  }
+
+    return review;
+  });
 
   return review;
 }

@@ -196,7 +196,7 @@ describe("Professional Specialty Use Cases (Unit Tests - Misión 2)", () => {
       expect(result.reviewedAt).toBeNull();
 
       expect(professionalProfilePort.lockCallOrder).toContain("lock:10");
-      expect(notificationPort.notifySpecialtyRequested).toHaveBeenCalledWith(10);
+      expect(notificationPort.notifySpecialtyRequested).toHaveBeenCalledWith(10, expect.objectContaining({ transactionId: "fake-tx-id" }));
     });
 
     it("falla si la especialidad no existe o está desactivada", async () => {
@@ -330,7 +330,7 @@ describe("Professional Specialty Use Cases (Unit Tests - Misión 2)", () => {
       expect(totalPending).toBe(2);
     });
 
-    it("un fallo en la notificación post-commit no rompe la solicitud ya persistida", async () => {
+    it("revierte la solicitud si no puede persistir el evento durable en el outbox", async () => {
       specialtyRepo.specialties.set(
         1,
         Specialty.create({ id: 1, name: "Cardiología", isActive: true })
@@ -338,10 +338,6 @@ describe("Professional Specialty Use Cases (Unit Tests - Misión 2)", () => {
       vi.mocked(notificationPort.notifySpecialtyRequested).mockRejectedValueOnce(
         new Error("Fallo de red en mensajería")
       );
-      const consoleErrorSpy = vi
-        .spyOn(console, "error")
-        .mockImplementation(() => {});
-
       const useCase = new RequestProfessionalSpecialtyUseCase(
         specialtyRepo as unknown as SpecialtyRepository,
         professionalSpecialtyRepo,
@@ -350,11 +346,7 @@ describe("Professional Specialty Use Cases (Unit Tests - Misión 2)", () => {
         transactionRunner
       );
 
-      const result = await useCase.execute({ professionalId: 10, specialtyId: 1 });
-
-      expect(result.status).toBe("PENDING");
-      expect(consoleErrorSpy).toHaveBeenCalled();
-      consoleErrorSpy.mockRestore();
+      await expect(useCase.execute({ professionalId: 10, specialtyId: 1 })).rejects.toThrow("Fallo de red en mensajería");
     });
   });
 
@@ -450,7 +442,7 @@ describe("Professional Specialty Use Cases (Unit Tests - Misión 2)", () => {
       const record = await professionalSpecialtyRepo.findByProfessionalAndSpecialty(10, 1);
       expect(record?.status).toBe("APPROVED");
       expect(record?.reviewedAt).not.toBeNull();
-      expect(notificationPort.notifySpecialtyApproved).toHaveBeenCalledWith(10);
+      expect(notificationPort.notifySpecialtyApproved).toHaveBeenCalledWith(10, expect.objectContaining({ transactionId: "fake-tx-id" }));
       expect(notificationPort.notifyProfileSuspended).not.toHaveBeenCalled();
     });
 
@@ -485,8 +477,8 @@ describe("Professional Specialty Use Cases (Unit Tests - Misión 2)", () => {
       const record = await professionalSpecialtyRepo.findByProfessionalAndSpecialty(10, 1);
       expect(record?.status).toBe("REJECTED");
       expect(profileSuspensionPort.suspendIfNoApprovedSpecialties).toHaveBeenCalled();
-      expect(notificationPort.notifySpecialtyRejected).toHaveBeenCalledWith(10);
-      expect(notificationPort.notifyProfileSuspended).toHaveBeenCalledWith(10);
+      expect(notificationPort.notifySpecialtyRejected).toHaveBeenCalledWith(10, expect.objectContaining({ transactionId: "fake-tx-id" }));
+      expect(notificationPort.notifyProfileSuspended).toHaveBeenCalledWith(10, expect.objectContaining({ transactionId: "fake-tx-id" }));
     });
 
     it("propaga el error y hace rollback si la suspensión en Profiles falla", async () => {

@@ -2,7 +2,7 @@
 
 ## Estado
 
-**`READY FOR REVIEW`**. Las recomendaciones son propuestas; no autorizan cambios de aplicación. Completar la matriz final con owner, fecha, decisión aprobada o alternativa y evidencia.
+**`APPROVED FOR IMPLEMENTATION`**. Aprobación explícita del owner registrada el 2026-12-01. Retención automática y email para categorías sin aprobación legal/privacidad permanecen desactivados.
 
 ## Registro de decisiones
 
@@ -31,17 +31,17 @@
 - `NotificationType` de Prisma incluye varios tipos de cita, bienvenida, review y sistema; el enum TypeScript manual está desalineado y debe dejar de duplicar el enum de persistencia.
 - Nodemailer se usa en Identity; no existe canal de email general de Notifications.
 
-## Registro de aprobación
+## Decisiones aprobadas
 
-| D8 | Estado | Owner | Fecha | Decisión aprobada / alternativa | Evidencia |
+| ID | Estado | Owner | Fecha | Decisión aprobada / alternativa | Evidencia |
 |---|---|---|---|---|---|
-| D8-1 | PENDIENTE | — | — | — | — |
-| D8-2 | PENDIENTE | — | — | — | — |
-| D8-3 | PENDIENTE | — | — | — | — |
-| D8-4 | PENDIENTE | — | — | — | — |
-| D8-5 | PENDIENTE | — | — | — | — |
-| D8-6 | PENDIENTE | — | — | — | — |
-| D8-7 | PENDIENTE | — | — | — | — |
-| D8-8 | PENDIENTE | — | — | — | — |
-| D8-9 | PENDIENTE | — | — | — | — |
-| D8-10 | PENDIENTE | — | — | — | — |
+| D8-1 | APROBADA | Owner (usuario aprobador) | 2026-12-01 | Notifications es dueño de notificaciones/entregas; productores publican eventos por contratos. | Aprobación explícita en conversación |
+| D8-2 | APROBADA | Owner (usuario aprobador) | 2026-12-01 | PostgreSQL Outbox es fuente durable MVP; Redis solo tras probar persistencia/recuperación/replay. | Aprobación explícita en conversación |
+| D8-3 | APROBADA | Owner (usuario aprobador) | 2026-12-01 | Contrato con `audienceScope` y `tenantIdSnapshot`; legacy incompleto se enriquece con evidencia o cuarentena. | Aprobación explícita en conversación |
+| D8-4 | APROBADA | Owner (usuario aprobador) | 2026-12-01 | Canales in-app y email; sin SMS/push. | Aprobación explícita en conversación |
+| D8-5 | APROBADA | Owner (usuario aprobador) | 2026-12-01 | Preferencias por canal/tipo; email no esencial requiere consentimiento; categorías sin aprobación legal/privacidad quedan desactivadas. In-app independiente. | Aprobación explícita en conversación |
+| D8-6 | APROBADA | Owner (usuario aprobador) | 2026-12-01 | Deduplicar intake, inbox y entrega por evento/destinatario; replay sin duplicados. | Aprobación explícita en conversación |
+| D8-7 | APROBADA | Owner (usuario aprobador) | 2026-12-01 | Jobs/leases durables; hasta 8 intentos con jitter; DLQ, alerta y redrive manual auditado. | Aprobación explícita en conversación |
+| D8-8 | APROBADA | Owner (usuario aprobador) | 2026-12-01 | Inbox 12 meses, detalle 30 días, agregados 13 meses; sin borrado automático hasta revisión legal/privacidad. | Aprobación explícita en conversación |
+| D8-9 | APROBADA | Owner (usuario aprobador) | 2026-12-01 | Preservar rutas, acotar operaciones al actor y agregar paginación keyset compatible. | Aprobación explícita en conversación |
+| D8-10 | APROBADA | Owner (usuario aprobador) | 2026-12-01 | Migración gradual, preservar datos, evitar consumers duplicados y reconciliar enums. | Aprobación explícita en conversación |

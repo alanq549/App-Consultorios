@@ -1,6 +1,6 @@
 // src/modules/admin/admin.controller.ts
 import { Request, Response } from "express";
-import { NotificationService } from "@/modules/notifications/notifications.service";
+import type { NotificationEventPublisherPort } from "@/modules/notifications/application/ports/notification-event-publisher.port";
 import { PrismaProfessionalProfileRepository } from "@/modules/profiles/infrastructure/prisma/prisma-professional-profile-repository";
 import { PrismaCatalogSpecialtyChecker } from "@/modules/profiles/infrastructure/prisma/prisma-catalog-specialty-checker";
 import { ReviewProfessionalProfileUseCase } from "@/modules/profiles/application/use-cases/review-professional-profile.use-case";
@@ -15,13 +15,11 @@ import {
 
 const professionalProfileRepo = new PrismaProfessionalProfileRepository();
 const specialtyChecker = new PrismaCatalogSpecialtyChecker();
+let notificationPublisher: NotificationEventPublisherPort | undefined;
 const notificationAdapter = {
-  notifyProfileApproved: (userId: number) =>
-    NotificationService.notifyProfileApproved(userId),
-  notifyProfileRejected: (userId: number) =>
-    NotificationService.notifyProfileRejected(userId),
-  notifyProfileSuspended: (userId: number) =>
-    NotificationService.notifyProfileSuspended(userId),
+  notifyProfileApproved: (userId: number, tx: import("@/shared/types/transaction-context").TransactionContext) => notificationPublisher?.notifyProfileApproved(userId, tx) ?? Promise.reject(new Error("Notifications publisher not configured")),
+  notifyProfileRejected: (userId: number, tx: import("@/shared/types/transaction-context").TransactionContext) => notificationPublisher?.notifyProfileRejected(userId, tx) ?? Promise.reject(new Error("Notifications publisher not configured")),
+  notifyProfileSuspended: (userId: number, tx: import("@/shared/types/transaction-context").TransactionContext) => notificationPublisher?.notifyProfileSuspended(userId, tx) ?? Promise.reject(new Error("Notifications publisher not configured")),
 };
 
 const reviewProfessionalProfileUseCase = new ReviewProfessionalProfileUseCase(
@@ -45,6 +43,10 @@ const getAllProfilesUseCase = new GetAllProfilesUseCase(
 );
 
 export class AdminController {
+  static injectNotificationPublisher(publisher: NotificationEventPublisherPort): void {
+    notificationPublisher = publisher;
+  }
+
   static async reviewProfessionalProfile(req: Request, res: Response) {
     try {
       const profileId = Number(req.params.profileId);

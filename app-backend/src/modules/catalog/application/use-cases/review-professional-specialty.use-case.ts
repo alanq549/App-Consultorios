@@ -68,32 +68,11 @@ export class ReviewProfessionalSpecialtyUseCase {
           tx
         );
 
+      if (newStatus === "APPROVED") await this.notificationPort.notifySpecialtyApproved(professionalId, tx);
+      else await this.notificationPort.notifySpecialtyRejected(professionalId, tx);
+      if (suspended) await this.notificationPort.notifyProfileSuspended(professionalId, tx);
       return { profileSuspended: suspended };
     });
-
-    // 4. Notificaciones fuera de transacción (post-commit best-effort)
-    try {
-      if (newStatus === "APPROVED") {
-        await this.notificationPort.notifySpecialtyApproved(professionalId);
-      } else if (newStatus === "REJECTED") {
-        await this.notificationPort.notifySpecialtyRejected(professionalId);
-      }
-
-      if (profileSuspended) {
-        await this.notificationPort.notifyProfileSuspended(professionalId);
-      }
-    } catch (err) {
-      console.error(
-        "Fallo observable en notificación post-commit de especialidad:",
-        {
-          professionalId,
-          specialtyId,
-          newStatus,
-          profileSuspended,
-          error: err,
-        }
-      );
-    }
 
     return { success: true };
   }

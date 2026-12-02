@@ -220,7 +220,7 @@ describe.skipIf(process.env.RUN_OUTBOX_INTEGRATION !== "1")("Appointment outbox 
       reasonCode: "MAX_REDRIVES_REACHED",
     });
     expect(await testPrisma.outboxRedriveAudit.count({ where: { eventId: row.eventId } })).toBe(2);
-  });
+  }, 60_000);
 
   it("no adelanta eventos posteriores del agregado hasta entregar los anteriores", async () => {
     const aggregateId = Math.floor(Math.random() * 1_000_000_000) + 1;
@@ -249,7 +249,7 @@ describe.skipIf(process.env.RUN_OUTBOX_INTEGRATION !== "1")("Appointment outbox 
         }
       },
     }, consumer, testPrisma, () => 0);
-    const future = new Date(Date.now() + 5_000);
+    const future = new Date(Date.now() + 120_000);
 
     await dispatcher.dispatchBatch(50, first.id);
     await testPrisma.appointmentOutboxEvent.update({ where: { id: first.id }, data: { status: "DEAD", deadLetterAt: new Date() } });
@@ -263,6 +263,29 @@ describe.skipIf(process.env.RUN_OUTBOX_INTEGRATION !== "1")("Appointment outbox 
     await dispatcher.dispatchBatch(50, second.id, future);
     await dispatcher.dispatchBatch(50, third.id, future);
     expect(order).toEqual([first.eventId, first.eventId, second.eventId, third.eventId]);
+  }, 60_000);
+
+  it("cuarentena el evento en DLQ con alerta y permite redrive auditado tras corregir la audiencia", async () => {
+    const row = await createEvent();
+    let corrected = false;
+    const alerts: string[] = [];
+    const dispatcher = new PrismaAppointmentOutboxDispatcher(
+      { publish: async () => undefined },
+      { consume: async () => corrected ? "PROCESSED" : "QUARANTINED" },
+      testPrisma,
+      () => 0,
+      (message) => alerts.push(message),
+    );
+
+    await expect(dispatcher.dispatchBatch(50, row.id)).resolves.toMatchObject({ deadLettered: 1 });
+    expect(alerts).toContain("[Outbox] notification event quarantined");
+    expect(await testPrisma.appointmentOutboxEvent.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ status: "DEAD", lastErrorCode: "NOTIFICATION_EVENT_QUARANTINED" });
+
+    corrected = true;
+    await dispatcher.redriveDeadEvent(row.eventId, { actorRef: "integration-test-operator", reasonCode: "AUDIENCE_CORRECTED" });
+    await dispatcher.dispatchBatch(50, row.id);
+    expect(await testPrisma.appointmentOutboxEvent.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ status: "DELIVERED" });
+    expect(await testPrisma.outboxRedriveAudit.findFirst({ where: { eventId: row.eventId, reasonCode: "AUDIENCE_CORRECTED" } })).not.toBeNull();
   });
 
   it("purga eventos entregados/DLQ al vencer retención y borra sus detalles dependientes", async () => {

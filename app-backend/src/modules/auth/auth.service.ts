@@ -9,7 +9,7 @@ import { DEFAULT_AVATAR } from "@/core/config/media";
 
 import { z } from "zod";
 import { AppError } from "@/shared/errors/AppError";
-import { NotificationService } from "../notifications/notifications.service";
+import type { NotificationEventPublisherPort } from "@/modules/notifications/application/ports/notification-event-publisher.port";
 import type { CatalogTaxonomyContract } from "@/modules/catalog";
 import { createPrismaTransactionContext } from "@/shared/database/prisma-transaction-context";
 
@@ -17,6 +17,7 @@ type RegisterInput = z.infer<typeof RegisterDTO>;
 
 export interface AuthServiceDependencies {
   catalogTaxonomy: CatalogTaxonomyContract;
+  notifications: NotificationEventPublisherPort;
 }
 
 export class AuthService {
@@ -39,6 +40,12 @@ export class AuthService {
       );
     }
     return contract;
+  }
+
+  private static getNotificationPublisher(): NotificationEventPublisherPort {
+    const publisher = AuthService.dependencies?.notifications;
+    if (!publisher) throw new Error("[AuthService] NotificationEventPublisherPort no ha sido inyectado.");
+    return publisher;
   }
 
   // registro con creación de perfil y envío de email de verificación
@@ -111,6 +118,7 @@ export class AuthService {
           },
         });
 
+        await AuthService.getNotificationPublisher().notifyWelcome(user.id, createPrismaTransactionContext(tx));
         return { user, token };
       });
       /// enviar email de verificación (token plano, no hash)
@@ -118,13 +126,6 @@ export class AuthService {
         await sendVerificationEmail(user.email, token);
       } catch (err) {
         console.error("Error enviando email:", err);
-      }
-
-      // Crear notificación de bienvenida (fuera de la transacción principal)
-      try {
-        await NotificationService.notifyWelcome(user.id);
-      } catch (err) {
-        console.error("Error creando notificación de bienvenida:", err);
       }
 
       const response: RegisterResponse = {

@@ -4,6 +4,7 @@ import { PrismaClient, ProfessionalStatus } from "@prisma/client";
 import { TransactionContext } from "@/shared/types/transaction-context";
 import {
   extractPrismaClientFromContext,
+  createPrismaTransactionContext,
   InvalidTransactionContextError,
 } from "@/shared/database/prisma-transaction-context";
 import { ProfessionalProfileRepository } from "../../application/ports/professional-profile-repository.port";
@@ -404,7 +405,8 @@ export class PrismaProfessionalProfileRepository
     profileId: number,
     targetStatus: ProfessionalStatus,
     specialtyChecker: CatalogSpecialtyChecker,
-    txClient?: unknown
+    txClient?: unknown,
+    afterTransition?: (updated: { id: number; userId: number; verificationStatus: ProfessionalStatus; previousStatus: ProfessionalStatus }, tx: TransactionContext) => Promise<void>
   ): Promise<{
     id: number;
     userId: number;
@@ -434,12 +436,14 @@ export class PrismaProfessionalProfileRepository
       }
 
       if (profile.verificationStatus === targetStatus) {
-        return {
+        const unchanged = {
           id: profile.id,
           userId: profile.userId,
           verificationStatus: profile.verificationStatus,
           previousStatus: profile.verificationStatus,
         };
+        if (afterTransition) await afterTransition(unchanged, createPrismaTransactionContext(tx));
+        return unchanged;
       }
 
       let approvedSpecialtiesCount = 0;
@@ -466,12 +470,14 @@ export class PrismaProfessionalProfileRepository
         },
       });
 
-      return {
+      const result = {
         id: updated.id,
         userId: updated.userId,
         verificationStatus: updated.verificationStatus,
         previousStatus: profile.verificationStatus,
       };
+      if (afterTransition) await afterTransition(result, createPrismaTransactionContext(tx));
+      return result;
     };
 
     if (txClient) {

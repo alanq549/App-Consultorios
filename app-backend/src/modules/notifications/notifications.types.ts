@@ -1,6 +1,1 @@
-export enum NotificationType {
-  WELCOME = "WELCOME",
-  APPOINTMENT_CREATED = "APPOINTMENT_CREATED",
-  APPOINTMENT_STATUS = "APPOINTMENT_STATUS",
-  REVIEW_REQUEST = "REVIEW_REQUEST",
-}
+export type { NotificationType } from "@prisma/client";

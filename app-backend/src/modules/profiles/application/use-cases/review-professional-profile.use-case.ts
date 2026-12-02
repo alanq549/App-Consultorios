@@ -5,6 +5,7 @@ import { ProfessionalProfileRepository } from "../ports/professional-profile-rep
 import { CatalogSpecialtyChecker } from "../ports/catalog-specialty-checker.port";
 import { ProfessionalStatusMachine } from "../../domain/professional-status-machine";
 import { ProfessionalProfileNotFoundError } from "../../domain/profile-errors";
+import type { TransactionContext } from "@/shared/types/transaction-context";
 
 export interface ReviewProfileCommand {
   profileId: number;
@@ -12,9 +13,9 @@ export interface ReviewProfileCommand {
 }
 
 export interface ProfileNotificationPort {
-  notifyProfileApproved(userId: number): Promise<unknown>;
-  notifyProfileRejected(userId: number): Promise<unknown>;
-  notifyProfileSuspended(userId: number): Promise<unknown>;
+  notifyProfileApproved(userId: number, tx: TransactionContext): Promise<unknown>;
+  notifyProfileRejected(userId: number, tx: TransactionContext): Promise<unknown>;
+  notifyProfileSuspended(userId: number, tx: TransactionContext): Promise<unknown>;
 }
 
 export class ReviewProfessionalProfileUseCase {
@@ -31,29 +32,14 @@ export class ReviewProfessionalProfileUseCase {
     const updated = await this.professionalProfileRepo.executeTransition(
       profileId,
       status,
-      this.specialtyChecker
+      this.specialtyChecker,
+      undefined,
+      async (transition, tx) => {
+        if (!this.notificationPort || transition.previousStatus === transition.verificationStatus) return;
+        if (status === "APPROVED") await this.notificationPort.notifyProfileApproved(transition.userId, tx);
+        else if (status === "REJECTED") await this.notificationPort.notifyProfileRejected(transition.userId, tx);
+      },
     );
-
-    // Notificación post-commit best-effort (solo si el estado cambió efectivamente)
-    if (
-      this.notificationPort &&
-      updated.previousStatus !== updated.verificationStatus
-    ) {
-      try {
-        if (status === "APPROVED") {
-          await this.notificationPort.notifyProfileApproved(updated.userId);
-        } else if (status === "REJECTED") {
-          await this.notificationPort.notifyProfileRejected(updated.userId);
-        }
-      } catch (err) {
-        console.error("Fallo observable en notificación post-commit:", {
-          profileId,
-          userId: updated.userId,
-          status,
-          error: err,
-        });
-      }
-    }
 
     return updated;
   }

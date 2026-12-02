@@ -24,6 +24,7 @@ import {
 } from "@/modules/catalog/infrastructure/prisma/prisma-transaction-context";
 import { CatalogTaxonomyService } from "@/modules/catalog/infrastructure/catalog-taxonomy.service";
 import { PrismaSpecialtyRepository } from "@/modules/catalog/infrastructure/prisma/prisma-specialty-repository";
+import type { NotificationEventPublisherPort } from "@/modules/notifications/application/ports/notification-event-publisher.port";
 
 // Mocks de efectos secundarios de auth (emails y notificaciones)
 vi.mock("@/modules/auth/auth.mail", () => ({
@@ -41,6 +42,7 @@ describe("Frontera transaccional Auth -> Catalog — Pruebas unitarias de coordi
     vi.clearAllMocks();
     AuthService.injectDependencies({
       catalogTaxonomy: new CatalogTaxonomyService(new PrismaSpecialtyRepository()),
+      notifications: { notifyWelcome: vi.fn().mockResolvedValue(undefined) } as unknown as NotificationEventPublisherPort,
     });
   });
 

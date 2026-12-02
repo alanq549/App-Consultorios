@@ -14,6 +14,7 @@ import {
 } from "@/modules/profiles/domain/profile-errors";
 import { PrismaProfessionalProfileRepository } from "@/modules/profiles/infrastructure/prisma/prisma-professional-profile-repository";
 import prisma from "@/shared/database/prisma";
+import type { TransactionContext } from "@/shared/types/transaction-context";
 
 vi.mock("@/shared/database/prisma", () => ({
   default: {
@@ -69,11 +70,15 @@ describe("Review and Set Status Use Cases (Misión 4 - Fase 4)", () => {
 
   describe("ReviewProfessionalProfileUseCase", () => {
     it("aprueba exitosamente y emite notificación si hubo cambio de estado", async () => {
-      vi.mocked(mockRepo.executeTransition).mockResolvedValueOnce({
+      const updated = {
         id: 1,
         userId: 100,
         verificationStatus: "APPROVED",
         previousStatus: "PENDING",
+      } as const;
+      vi.mocked(mockRepo.executeTransition).mockImplementationOnce(async (_id, _status, _checker, _tx, callback) => {
+        await callback?.(updated, {} as TransactionContext);
+        return updated;
       });
 
       const result = await reviewUseCase.execute({
@@ -85,9 +90,11 @@ describe("Review and Set Status Use Cases (Misión 4 - Fase 4)", () => {
       expect(mockRepo.executeTransition).toHaveBeenCalledWith(
         1,
         "APPROVED",
-        mockSpecialtyChecker
+        mockSpecialtyChecker,
+        undefined,
+        expect.any(Function),
       );
-      expect(mockNotification.notifyProfileApproved).toHaveBeenCalledWith(100);
+      expect(mockNotification.notifyProfileApproved).toHaveBeenCalledWith(100, expect.any(Object));
     });
 
     it("es idempotente y no re-notifica si el perfil ya tenía el estado solicitado", async () => {
@@ -137,33 +144,39 @@ describe("Review and Set Status Use Cases (Misión 4 - Fase 4)", () => {
       expect(mockNotification.notifyProfileApproved).not.toHaveBeenCalled();
     });
 
-    it("no falla si la notificación post-commit falla (best-effort con log)", async () => {
-      vi.mocked(mockRepo.executeTransition).mockResolvedValueOnce({
+    it("falla la transición si el outbox no puede guardar el evento", async () => {
+      const updated = {
         id: 1,
         userId: 100,
         verificationStatus: "APPROVED",
         previousStatus: "PENDING",
+      } as const;
+      vi.mocked(mockRepo.executeTransition).mockImplementationOnce(async (_id, _status, _checker, _tx, callback) => {
+        await callback?.(updated, {} as TransactionContext);
+        return updated;
       });
       vi.mocked(mockNotification.notifyProfileApproved).mockRejectedValueOnce(
         new Error("Mail server unreachable")
       );
 
-      const result = await reviewUseCase.execute({
+      await expect(reviewUseCase.execute({
         profileId: 1,
         status: "APPROVED",
-      });
-
-      expect(result.verificationStatus).toBe("APPROVED");
+      })).rejects.toThrow("Mail server unreachable");
     });
   });
 
   describe("SetProfessionalStatusUseCase", () => {
     it("suspende exitosamente un perfil APPROVED y notifica", async () => {
-      vi.mocked(mockRepo.executeTransition).mockResolvedValueOnce({
+      const updated = {
         id: 2,
         userId: 200,
         verificationStatus: "SUSPENDED",
         previousStatus: "APPROVED",
+      } as const;
+      vi.mocked(mockRepo.executeTransition).mockImplementationOnce(async (_id, _status, _checker, _tx, callback) => {
+        await callback?.(updated, {} as TransactionContext);
+        return updated;
       });
 
       const result = await setStatusUseCase.execute({
@@ -175,9 +188,11 @@ describe("Review and Set Status Use Cases (Misión 4 - Fase 4)", () => {
       expect(mockRepo.executeTransition).toHaveBeenCalledWith(
         2,
         "SUSPENDED",
-        mockSpecialtyChecker
+        mockSpecialtyChecker,
+        undefined,
+        expect.any(Function),
       );
-      expect(mockNotification.notifyProfileSuspended).toHaveBeenCalledWith(200);
+      expect(mockNotification.notifyProfileSuspended).toHaveBeenCalledWith(200, expect.any(Object));
     });
   });
 

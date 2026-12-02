@@ -1,7 +1,14 @@
 /// ARCHIVO: tests/profiles/admin-operations.controller.unit.test.ts
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { AdminController } from "@/modules/admin/admin.controller";
+import type { NotificationEventPublisherPort } from "@/modules/notifications/application/ports/notification-event-publisher.port";
 import prisma from "@/shared/database/prisma";
+
+const notificationPublisher: NotificationEventPublisherPort = {
+  notifyWelcome: vi.fn(), notifyReview: vi.fn(), notifyProfileApproved: vi.fn().mockResolvedValue(undefined),
+  notifyProfileRejected: vi.fn().mockResolvedValue(undefined), notifyProfileSuspended: vi.fn().mockResolvedValue(undefined),
+  notifySpecialtyRequested: vi.fn(), notifySpecialtyApproved: vi.fn(), notifySpecialtyRejected: vi.fn(), notifySpecialtySuspended: vi.fn(),
+};
 
 vi.mock("@/shared/database/prisma", () => ({
   default: {
@@ -32,6 +39,7 @@ describe("AdminController — Profile Operations (Misión 4 - Fase 4)", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    AdminController.injectNotificationPublisher(notificationPublisher);
     res = {
       json: vi.fn().mockReturnThis(),
       status: vi.fn().mockReturnThis(),

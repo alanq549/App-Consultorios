@@ -23,7 +23,8 @@ import type { ProfessionalProfilePort } from "@/modules/catalog/application/port
 import type { CatalogNotificationPort } from "@/modules/catalog/application/ports/catalog-notification.port";
 import type { OfferWriteContextPort } from "@/modules/catalog/application/ports/offer-write-context.port";
 import type { OfferAppointmentPolicyPort } from "@/modules/catalog/application/ports/offer-appointment-policy.port";
-import { NotificationService } from "@/modules/notifications/notifications.service";
+import { PrismaNotificationEventPublisher } from "@/modules/notifications/infrastructure/prisma/prisma-notification-event-publisher";
+import { NotificationsServiceAdapter } from "@/modules/catalog/infrastructure/adapters/notification-event-publisher.adapter";
 import { ReviewsService } from "@/modules/reviews/reviews.service";
 
 import { createAdminRouter } from "@/modules/admin/admin.routes";
@@ -63,20 +64,8 @@ const professionalProfileAdapter: ProfessionalProfilePort = {
 };
 
 // Adaptador: CatalogNotificationPort -> NotificationsService
-const catalogNotificationsAdapter: CatalogNotificationPort = {
-  async notifySpecialtyRequested(professionalId) {
-    await NotificationService.notifySpecialtyRequested(professionalId);
-  },
-  async notifySpecialtyApproved(professionalId) {
-    await NotificationService.notifySpecialtyApproved(professionalId);
-  },
-  async notifySpecialtyRejected(professionalId) {
-    await NotificationService.notifySpecialtyRejected(professionalId);
-  },
-  async notifyProfileSuspended(professionalId) {
-    await NotificationService.notifyProfileSuspended(professionalId);
-  },
-};
+const notificationPublisher = new PrismaNotificationEventPublisher();
+const catalogNotificationsAdapter: CatalogNotificationPort = new NotificationsServiceAdapter(notificationPublisher);
 
 // ── 2. Ensamblado del Bounded Context Catalog ────────────────────────────────
 // Adaptador: OfferWriteContextPort -> Profiles (contexto D4: perfil, membresía y afiliación).
@@ -119,6 +108,7 @@ export const catalogTaxonomyService: CatalogTaxonomyContract =
 // ── 3. Ensamblado de routers de módulos consumidores de Catalog ───────────────
 export const adminRouter = createAdminRouter({
   professionalSpecialtyController,
+  notificationPublisher,
 });
 
 export const professionalProfileRouter = createProfessionalProfileRouter({
@@ -138,7 +128,7 @@ export const schedulingContainer = createSchedulingCompositionRoot({
 export const scheduleRouter = schedulingContainer.scheduleRouter;
 
 // ── 5. Inyección de dependencias desde Composition Root hacia módulos de negocio
-AuthService.injectDependencies({ catalogTaxonomy: catalogTaxonomyService });
+AuthService.injectDependencies({ catalogTaxonomy: catalogTaxonomyService, notifications: notificationPublisher });
 
 // Appointments consume el contrato `CatalogReader` de Catalog (Misión 5): lectura reservable
 // tipada y tenant-aware, sin importar el repositorio Prisma ni las tablas del catálogo. La
@@ -186,6 +176,7 @@ export const appointmentsContainer = createAppointmentsCompositionRoot({
 // Reviews consulta elegibilidad/participación mediante el contrato de Appointments;
 // la implementación Prisma permanece dentro del adaptador de infraestructura de ese contexto.
 ReviewsService.injectAppointmentEligibility(appointmentsContainer.appointmentReviewEligibility);
+ReviewsService.injectNotificationPublisher(notificationPublisher);
 
 // ── 6. Ensamblado del Bounded Context Payments ────────────────────────────────
 export const paymentsContainer = createPaymentsCompositionRoot({

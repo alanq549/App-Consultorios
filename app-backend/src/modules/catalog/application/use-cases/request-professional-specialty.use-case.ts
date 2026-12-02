@@ -77,22 +77,10 @@ export class RequestProfessionalSpecialtyUseCase {
         professionalId,
         specialtyId
       );
-      return this.professionalSpecialtyRepo.save(request, tx);
+      const saved = await this.professionalSpecialtyRepo.save(request, tx);
+      await this.notificationPort.notifySpecialtyRequested(professionalId, tx);
+      return saved;
     });
-
-    // 6. Notificación post-commit best-effort (la notificación no determina el commit)
-    try {
-      await this.notificationPort.notifySpecialtyRequested(professionalId);
-    } catch (err) {
-      console.error(
-        "Fallo observable en notificación post-commit de solicitud de especialidad:",
-        {
-          professionalId,
-          specialtyId,
-          error: err,
-        }
-      );
-    }
 
     return {
       professionalId: created.professionalId,

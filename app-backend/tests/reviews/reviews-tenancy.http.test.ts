@@ -21,6 +21,7 @@ import request from "supertest";
 import prisma from "@/shared/database/prisma";
 import app from "@/app";
 import { JwtAccessTokenService } from "@/modules/identity/infrastructure/jwt-access-token-service";
+import { NotificationProducerOutboxWorker } from "@/modules/notifications/infrastructure/prisma/notification-producer-outbox-worker";
 
 const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
@@ -471,7 +472,10 @@ describe("Reseñas multi-tenant — listado público y lecturas por propiedad", 
     expect(response.body.appointmentId).toBe(appointmentForCreation);
     expect(response.body.rating).toBe(4);
 
-    // La reseña queda persistida pese a que la notificación se envía después del commit.
+    // Reviews publica un hecho durable; Notifications lo materializa desde su outbox.
+    await new NotificationProducerOutboxWorker(prisma).processBatch();
+
+    // La reseña queda persistida pese a que la notificación se materializa después del commit.
     const persisted = await prisma.review.findUnique({
       where: { appointmentId: appointmentForCreation },
     });

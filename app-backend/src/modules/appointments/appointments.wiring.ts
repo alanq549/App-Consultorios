@@ -20,7 +20,7 @@ import { CompleteAppointmentUseCase } from "./application/use-cases/lifecycle/co
 import { RedriveAppointmentOutboxUseCase } from "./application/use-cases/lifecycle/redrive-appointment-outbox.use-case";
 import { PrismaOutboxRedriveAuthorization } from "./infrastructure/auth/prisma-outbox-redrive-authorization";
 import { PrismaAppointmentOutboxDispatcher } from "./infrastructure/prisma/prisma-appointment-outbox-dispatcher";
-import { PrismaOutboxNotificationConsumer } from "./infrastructure/prisma/prisma-outbox-notification-consumer";
+import { PrismaOutboxNotificationConsumer } from "@/modules/notifications/infrastructure/appointments/prisma-outbox-notification-consumer";
 import { RedisAppointmentEventPublisher } from "./infrastructure/redis/redis-appointment-event-publisher";
 import { PrismaAppointmentReadRepository } from "./infrastructure/prisma/prisma-appointment-read-repository";
 import { PrismaAppointmentLifecycleCommands } from "./infrastructure/prisma/prisma-appointment-lifecycle-commands";

@@ -35,7 +35,7 @@ import crypto from "crypto";
 import { CreateGuestAppointmentUseCase } from "@/modules/appointments/application/use-cases/guest/create-guest-appointment.use-case";
 import { PrismaIdempotencyRepository } from "@/modules/appointments/infrastructure/prisma/prisma-idempotency-repository";
 import { PrismaGuestRetentionRepository } from "@/modules/appointments/infrastructure/prisma/prisma-guest-retention-repository";
-import { PrismaOutboxNotificationConsumer } from "@/modules/appointments/infrastructure/prisma/prisma-outbox-notification-consumer";
+import { PrismaOutboxNotificationConsumer } from "@/modules/notifications/infrastructure/appointments/prisma-outbox-notification-consumer";
 import { createPrismaTransactionContext } from "@/shared/database/prisma-transaction-context";
 
 const SUITE_TIMEOUT_MS = 30_000;

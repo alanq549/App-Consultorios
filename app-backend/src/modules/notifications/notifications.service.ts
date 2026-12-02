@@ -2,8 +2,65 @@
 
 import prisma from "@/shared/database/prisma";
 import { NotificationType } from "@prisma/client";
+import { AppError } from "@/shared/errors/AppError";
+import type { TransactionContext } from "@/shared/types/transaction-context";
+import { extractPrismaClientFromContext } from "@/shared/database/prisma-transaction-context";
+
+type NotificationTenantScope = number | null;
+
+function tenantWhere(tenantId: NotificationTenantScope) {
+  return tenantId === null
+    ? { tenantIdSnapshot: null }
+    : { OR: [{ tenantIdSnapshot: null }, { tenantIdSnapshot: tenantId }] };
+}
+
+async function assertTenantAuthorization(userId: number, tenantId: NotificationTenantScope): Promise<void> {
+  if (tenantId === null) return;
+  const membership = await prisma.tenantMembership.findUnique({
+    where: { userId_tenantId: { userId, tenantId } },
+    select: { status: true, tenant: { select: { status: true } } },
+  });
+  if (membership?.status !== "ACTIVE" || membership.tenant.status !== "ACTIVE") {
+    throw new AppError("Tenant context unavailable or access denied", 403, "TENANT_CONTEXT_UNAVAILABLE");
+  }
+}
 
 export class NotificationService {
+
+  static async getEmailPreferences(userId: number) {
+    return prisma.notificationPreference.findMany({ where: { userId, channel: "EMAIL" }, orderBy: { type: "asc" } });
+  }
+
+  static async setEmailPreference(userId: number, type: NotificationType, enabled: boolean, consent: boolean) {
+    if (enabled && !consent) throw new AppError("Email consent is required", 400, "EMAIL_CONSENT_REQUIRED");
+    return prisma.notificationPreference.upsert({
+      where: { userId_channel_type: { userId, channel: "EMAIL", type } },
+      create: { userId, channel: "EMAIL", type, enabled, consentAt: enabled ? new Date() : null },
+      update: { enabled, ...(enabled ? { consentAt: new Date() } : {}) },
+    });
+  }
+
+  static async redriveProducerEvent(eventId: string, actorRef: string, reasonCode: string, reasonText?: string) {
+    await prisma.$transaction(async (tx) => {
+      const event = await tx.notificationProducerEvent.findUnique({ where: { eventId }, select: { id: true, status: true, generation: true } });
+      if (!event || event.status !== "DEAD") throw new AppError("Notification event is not in DLQ", 409, "NOTIFICATION_EVENT_NOT_DEAD");
+      const generation = event.generation + 1;
+      const changed = await tx.notificationProducerEvent.updateMany({ where: { id: event.id, status: "DEAD", generation: event.generation }, data: { status: "PENDING", attemptCount: 0, generation, nextAttemptAt: new Date(), deadLetterAt: null, lastErrorCode: null } });
+      if (changed.count !== 1) throw new AppError("Notification event redrive conflict", 409, "NOTIFICATION_REDRIVE_CONFLICT");
+      await tx.notificationRedriveAudit.create({ data: { targetType: "PRODUCER_EVENT", targetId: eventId, generation, actorRef, reasonCode, reasonText } });
+    });
+  }
+
+  static async redriveDelivery(deliveryId: number, actorRef: string, reasonCode: string, reasonText?: string) {
+    await prisma.$transaction(async (tx) => {
+      const delivery = await tx.notificationDelivery.findUnique({ where: { id: deliveryId }, select: { status: true, generation: true } });
+      if (!delivery || delivery.status !== "DEAD") throw new AppError("Notification delivery is not in DLQ", 409, "NOTIFICATION_DELIVERY_NOT_DEAD");
+      const generation = delivery.generation + 1;
+      const changed = await tx.notificationDelivery.updateMany({ where: { id: deliveryId, status: "DEAD", generation: delivery.generation }, data: { status: "PENDING", attemptCount: 0, generation, nextAttemptAt: new Date(), deliveredAt: null, leaseToken: null, leaseUntil: null, lastErrorCode: null } });
+      if (changed.count !== 1) throw new AppError("Notification delivery redrive conflict", 409, "NOTIFICATION_REDRIVE_CONFLICT");
+      await tx.notificationRedriveAudit.create({ data: { targetType: "EMAIL_DELIVERY", targetId: String(deliveryId), generation, actorRef, reasonCode, reasonText } });
+    });
+  }
 
 
   static async createNotification(
@@ -12,26 +69,31 @@ export class NotificationService {
     title: string,
     message: string,
     appointmentId?: number,
+    txContext?: TransactionContext,
   ) {
-    return prisma.notification.create({
+    const db = extractPrismaClientFromContext(txContext);
+    const appointment = appointmentId === undefined
+      ? null
+      : await db.appointment.findUnique({ where: { id: appointmentId }, select: { tenantIdSnapshot: true } });
+    if (appointmentId !== undefined && !appointment) throw new AppError("Appointment snapshot unavailable for notification", 409, "NOTIFICATION_AUDIENCE_UNAVAILABLE");
+    return db.notificationProducerEvent.create({
       data: {
-        userId,
-        type,
-        title,
-        message,
-        appointmentId,
-        isRead: false,
+        eventType: "NOTIFICATION_REQUESTED",
+        eventVersion: 2,
+        audienceScope: appointment?.tenantIdSnapshot === null || appointment === null ? "PERSONAL" : "TENANT",
+        tenantIdSnapshot: appointment?.tenantIdSnapshot ?? null,
+        payload: { recipientUserId: userId, appointmentId: appointmentId ?? null, type, title, message },
       },
     });
   }
 
   // Bienvenida
-  static async notifyWelcome(userId: number) {
+  static async notifyWelcome(userId: number, tx?: TransactionContext) {
     return this.createNotification(
       userId,
       NotificationType.WELCOME,
       "Bienvenido!",
-      "Gracias por unirte a nuestra plataforma",
+      "Gracias por unirte a nuestra plataforma", undefined, tx,
     );
   }
 
@@ -85,13 +147,13 @@ export class NotificationService {
   }
 
   
-  static async notifyReview(professionalId: number, appointmentId: number) {
+  static async notifyReview(professionalId: number, appointmentId: number, tx?: TransactionContext) {
     return this.createNotification(
       professionalId,
       NotificationType.REVIEW_REQUEST,
       "¡Te dejaron una reseña!",
       "Un cliente valoró tu servicio.",
-      appointmentId,
+      appointmentId, tx,
     );
   }
 
@@ -183,85 +245,91 @@ export class NotificationService {
     );
   }
 
-  static async notifyProfileApproved(userId: number) {
+  static async notifyProfileApproved(userId: number, tx?: TransactionContext) {
     return this.createNotification(
       userId,
       NotificationType.SYSTEM,
       "Perfil aprobado",
-      "Tu perfil profesional ha sido aprobado. Ya puedes recibir citas.",
+      "Tu perfil profesional ha sido aprobado. Ya puedes recibir citas.", undefined, tx,
     );
   }
 
-  static async notifyProfileRejected(userId: number) {
+  static async notifyProfileRejected(userId: number, tx?: TransactionContext) {
     return this.createNotification(
       userId,
       NotificationType.SYSTEM,
       "Perfil rechazado",
-      "Tu perfil fue rechazado. Revisa la información y vuelve a enviarlo.",
+      "Tu perfil fue rechazado. Revisa la información y vuelve a enviarlo.", undefined, tx,
     );
   }
-  static async notifyProfileSuspended(userId: number) {
+  static async notifyProfileSuspended(userId: number, tx?: TransactionContext) {
     return this.createNotification(
       userId,
       NotificationType.SYSTEM,
       "Perfil suspendido",
-      "Tu perfil ha sido suspendido. Contacta con el equipo de soporte para más información.",
+      "Tu perfil ha sido suspendido. Contacta con el equipo de soporte para más información.", undefined, tx,
     );
   }
 
-  static async notifySpecialtyRequested(userId: number) {
+  static async notifySpecialtyRequested(userId: number, tx?: TransactionContext) {
     return this.createNotification(
       userId,
       NotificationType.SYSTEM,
       "Solicitud de especialidad enviada",
-      "Tu solicitud de especialidad ha sido enviada. Será revisada por el equipo.",
+      "Tu solicitud de especialidad ha sido enviada. Será revisada por el equipo.", undefined, tx,
     );
   }
 
-  static async notifySpecialtyApproved(userId: number) {
+  static async notifySpecialtyApproved(userId: number, tx?: TransactionContext) {
     return this.createNotification(
       userId,
       NotificationType.SYSTEM,
       "Especialidad aprobada",
-      "Tu especialidad ha sido aprobada. Ya puedes ofrecerla.",
+      "Tu especialidad ha sido aprobada. Ya puedes ofrecerla.", undefined, tx,
     );
   }
 
-  static async notifySpecialtyRejected(userId: number) {
+  static async notifySpecialtyRejected(userId: number, tx?: TransactionContext) {
     return this.createNotification(
       userId,
       NotificationType.SYSTEM,
       "Especialidad rechazada",
-      "Tu especialidad fue rechazada. Revisa la información y vuelve a enviarla.",
+      "Tu especialidad fue rechazada. Revisa la información y vuelve a enviarla.", undefined, tx,
     );
   }
-  static async notifySpecialtySuspended(userId: number) {
+  static async notifySpecialtySuspended(userId: number, tx?: TransactionContext) {
     return this.createNotification(
       userId,
       NotificationType.SYSTEM,
       "Especialidad suspendida",
-      "Tu especialidad ha sido suspendida. Contacta con el equipo de soporte para más información.",
+      "Tu especialidad ha sido suspendida. Contacta con el equipo de soporte para más información.", undefined, tx,
     );
   }
 
   // Obtener notificaciones
-  static async getUserNotifications(userId: number) {
+  static async getUserNotifications(userId: number, take = 100, cursor?: { id: number; createdAt: Date }, tenantId: NotificationTenantScope = null) {
+    await assertTenantAuthorization(userId, tenantId);
     return prisma.notification.findMany({
-      where: { userId },
-      orderBy: { createdAt: "desc" },
+      where: { userId, ...tenantWhere(tenantId), ...(cursor ? { AND: [{ OR: [{ createdAt: { lt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { lt: cursor.id } }] }] } : {}) },
+      take,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     });
   }
 
-  static async markAsRead(notificationId: number) {
-    return prisma.notification.update({
-      where: { id: notificationId },
+  static async markAsRead(notificationId: number, userId: number, tenantId: NotificationTenantScope = null) {
+    await assertTenantAuthorization(userId, tenantId);
+    const result = await prisma.notification.updateMany({
+      where: { id: notificationId, userId, ...tenantWhere(tenantId) },
       data: { isRead: true },
     });
+    if (result.count === 0) return null;
+    return prisma.notification.findFirst({ where: { id: notificationId, userId, ...tenantWhere(tenantId) } });
   }
 
-  static async markAllAsRead(userId: number) {
+  static async markAllAsRead(userId: number, tenantId: NotificationTenantScope = null) {
+    await assertTenantAuthorization(userId, tenantId);
     return prisma.notification.updateMany({
-      where: { userId, isRead: false },
+      where: { userId, isRead: false, ...tenantWhere(tenantId) },
       data: { isRead: true },
     });
   }

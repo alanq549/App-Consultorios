@@ -6,6 +6,7 @@ import {
   PublicProfessionalProfileDTO,
 } from "../dtos/professional-profile.dto";
 import { CatalogSpecialtyChecker } from "./catalog-specialty-checker.port";
+import type { TransactionContext } from "@/shared/types/transaction-context";
 
 export interface ProfessionalProfileRepository {
   findByUserId(userId: number): Promise<ProfessionalProfileMeDTO | null>;
@@ -53,7 +54,8 @@ export interface ProfessionalProfileRepository {
     profileId: number,
     targetStatus: ProfessionalStatus,
     specialtyChecker: CatalogSpecialtyChecker,
-    txClient?: unknown
+    txClient?: unknown,
+    afterTransition?: (updated: { id: number; userId: number; verificationStatus: ProfessionalStatus; previousStatus: ProfessionalStatus }, tx: TransactionContext) => Promise<void>
   ): Promise<{
     id: number;
     userId: number;

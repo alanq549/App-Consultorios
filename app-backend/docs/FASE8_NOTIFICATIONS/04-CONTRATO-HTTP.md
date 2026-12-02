@@ -13,6 +13,7 @@ La compatibilidad de respuestas se mantiene mientras se migra el frontend. El li
 ## Seguridad obligatoria
 
 - Todas las operaciones obtienen `userId` del actor autenticado.
+- En notificaciones tenant-scoped, el API exige una membresía `TenantMembership` activa del actor y un tenant activo, limita operaciones al `tenantIdSnapshot` seleccionado por `X-Tenant-ID` y filtra por `userId` del actor. La falta o revocación de membresía responde 403. Sin selector muestra únicamente registros personales/globales (`tenantIdSnapshot = null`).
 - Lectura: `WHERE userId = actorId`, opcionalmente junto al tenant autorizado.
 - Marcar una notificación: escritura atómica `UPDATE ... WHERE id = notificationId AND userId = actorId`; ID ajeno y no existente devuelven una respuesta indistinguible para evitar enumeración.
 - `read-all` modifica exclusivamente filas no leídas del actor.
@@ -21,7 +22,7 @@ La compatibilidad de respuestas se mantiene mientras se migra el frontend. El li
 
 ## Paginación recomendada
 
-Introducir `/api/notifications/v2` o un query cursor compatible aprobado: `{items,nextCursor}` con keyset estable `(createdAt DESC,id DESC)`, default 25 y máximo 100. Cursor opaco/versionado; rechazar cursor inválido/alterado y límites fuera de rango. Persistir `audienceScope`/`tenantIdSnapshot` según D8-3; exponer `tenantIdSnapshot` en DTO solo si el cliente necesita mostrar el contexto, nunca como selector de acceso.
+Introducir `/api/notifications/v2`: `{items,nextCursor}` con keyset estable `(createdAt DESC,id DESC)`, default 25 y máximo 100. Cursor v1 HMAC firmado; rechazar cursor inválido/alterado y límites fuera de rango. Persistir `audienceScope`/`tenantIdSnapshot` según D8-3; exponer `tenantIdSnapshot` en DTO solo si el cliente necesita mostrar el contexto, nunca como selector de acceso.
 
 ## Aceptación
 

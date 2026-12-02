@@ -22,6 +22,7 @@ model User {
   updatedAt  DateTime @updatedAt
 
   notifications        Notification[]
+  notificationPreferences NotificationPreference[]
   verificationAttempts VerificationAttempt[]
   passwordResets       PasswordReset[]
   refreshTokens        RefreshToken[]
@@ -554,12 +555,120 @@ model Notification {
   isRead        Boolean          @default(false)
   createdAt     DateTime         @default(now())
   sourceEventId String?          @db.Uuid
+  tenantIdSnapshot Int?
 
   user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   appointment Appointment? @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  deliveries  NotificationDelivery[]
 
   @@index([userId, isRead])
   @@unique([sourceEventId, userId])
+  @@index([userId, createdAt, id])
+}
+
+model NotificationEventInbox {
+  id          Int      @id @default(autoincrement())
+  consumerName String
+  eventId     String   @db.Uuid
+  eventType   String
+  eventVersion Int     @default(1)
+  status      NotificationInboxStatus @default(PROCESSED)
+  errorCode   String?
+  receivedAt  DateTime @default(now()) @db.Timestamptz(3)
+  processedAt DateTime? @db.Timestamptz(3)
+
+  @@unique([consumerName, eventId])
+  @@index([status, receivedAt])
+}
+
+model NotificationProducerEvent {
+  id                Int      @id @default(autoincrement())
+  eventId           String   @unique @default(uuid()) @db.Uuid
+  eventType         String
+  eventVersion      Int      @default(2)
+  audienceScope     NotificationAudienceScope
+  tenantIdSnapshot  Int?
+  payload           Json
+  status            NotificationProducerEventStatus @default(PENDING)
+  attemptCount      Int      @default(0)
+  generation        Int      @default(0)
+  nextAttemptAt     DateTime @default(now()) @db.Timestamptz(3)
+  leaseToken        String?  @db.Uuid
+  leaseUntil        DateTime? @db.Timestamptz(3)
+  deliveredAt       DateTime? @db.Timestamptz(3)
+  deadLetterAt      DateTime? @db.Timestamptz(3)
+  lastErrorCode     String?
+  createdAt         DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([status, nextAttemptAt, createdAt])
+}
+
+model NotificationPreference {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  channel   NotificationChannel
+  type      NotificationType
+  enabled   Boolean  @default(false)
+  consentAt DateTime? @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, channel, type])
+  @@index([userId, channel])
+}
+
+model NotificationDelivery {
+  id                Int      @id @default(autoincrement())
+  sourceEventId     String   @db.Uuid
+  userId             Int
+  notificationId     Int
+  channel             NotificationChannel
+  template            String
+  templateVersion     Int      @default(1)
+  status              NotificationDeliveryStatus @default(PENDING)
+  attemptCount        Int      @default(0)
+  generation          Int      @default(0)
+  nextAttemptAt       DateTime @default(now()) @db.Timestamptz(3)
+  leaseToken          String?  @db.Uuid
+  leaseUntil          DateTime? @db.Timestamptz(3)
+  deliveredAt         DateTime? @db.Timestamptz(3)
+  lastErrorCode       String?
+  createdAt           DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime @updatedAt
+  attempts            NotificationDeliveryAttempt[]
+  notification        Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+
+  @@unique([sourceEventId, userId, channel, templateVersion])
+  @@index([status, nextAttemptAt])
+}
+
+model NotificationDeliveryAttempt {
+  id          Int      @id @default(autoincrement())
+  deliveryId  Int
+  generation  Int      @default(0)
+  attempt     Int
+  outcome     String
+  errorCode   String?
+  startedAt   DateTime @default(now()) @db.Timestamptz(3)
+  finishedAt  DateTime? @db.Timestamptz(3)
+  delivery    NotificationDelivery @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+
+  @@unique([deliveryId, generation, attempt])
+  @@index([deliveryId, startedAt])
+}
+
+model NotificationRedriveAudit {
+  id          Int      @id @default(autoincrement())
+  targetType  String
+  targetId    String
+  generation  Int
+  actorRef    String
+  reasonCode  String
+  reasonText  String?
+  occurredAt  DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([targetType, targetId, generation])
+  @@index([targetType, targetId, occurredAt])
 }
 
 /// Durable domain events emitted by appointment transactions and consumed asynchronously.
@@ -796,6 +905,36 @@ enum NotificationType {
   APPOINTMENT_STATUS_CHANGED
   REVIEW_REQUEST
   SYSTEM
+}
+
+enum NotificationInboxStatus {
+  PROCESSED
+  QUARANTINED
+}
+
+enum NotificationAudienceScope {
+  TENANT
+  PERSONAL
+  GLOBAL
+}
+
+enum NotificationProducerEventStatus {
+  PENDING
+  LEASED
+  DELIVERED
+  DEAD
+}
+
+enum NotificationChannel {
+  EMAIL
+}
+
+enum NotificationDeliveryStatus {
+  PENDING
+  LEASED
+  DELIVERED
+  DEAD
+  SUPPRESSED
 }
 
 /// ── Fase 7: Appointments / Guest & Idempotency ─────────────────────────────

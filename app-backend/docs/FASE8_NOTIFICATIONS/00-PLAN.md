@@ -4,7 +4,12 @@
 
 Convertir Notifications en owner explícito de notificaciones in-app y entregas por canal, desacoplarlo de los módulos productores y consumir eventos de manera durable e idempotente.
 
-- **`PLANIFICADA / NO APROBADA PARA IMPLEMENTACIÓN`**. El plano está listo para revisión; Misión 0 está `READY FOR REVIEW`. No cambiar código/schema/migraciones hasta aprobar D8-1–D8-10.
+- **`APROBADA PARA IMPLEMENTACIÓN`**. Misión 0 aprobada por el owner el 2026-12-01; registro en `01-DECISIONES.md`.
+- Implementación de código completa en el workspace; no desplegada ni cortada a producción. El cierre operativo requiere migración expand-only al entorno objetivo y cutover gradual observado.
+- Misión 1: productores Auth, Catalog, Admin y Reviews publican por `NotificationEventPublisherPort` hacia PostgreSQL Outbox; el adaptador Appointment está bajo Notifications. Cuarentena, alerta, replay y redrive auditado implementados y probados contra Postgres/Redis de prueba.
+- Misión 2: preferencias con consentimiento, jobs, intentos, leases, retry/DLQ/redrive y worker implementados. Email apagado por defecto y solo se enciende por configuración para categorías aprobadas; no hay categorías legales habilitadas por defecto. Sin borrado automático.
+- Misión 3: ownership por actor, TenantMembership activa, tenant activo, snapshot y cursor keyset HMAC implementados. Pruebas unitarias y HTTP de Reviews ejecutadas; se conservan las rutas legacy y `/v2`.
+- Misión 4: migración y worker listos en código. Integraciones Notifications/Appointment pasaron. La suite global conserva un fallo reproducible en `Profiles/ProfessionalAffiliationAuditHold`, ajeno a Fase 8; no se ejecutó cutover.
 - Fase 7 está `CLOSED / APPROVED`; Appointment Outbox es el origen durable de hechos de cita.
 - Payments es un bounded context separado. Esta fase no crea checkout, no llama a Mercado Pago y no cambia `Appointment.payment`.
 

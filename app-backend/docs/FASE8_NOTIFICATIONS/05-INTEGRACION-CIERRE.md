@@ -34,3 +34,15 @@ Reversa: volver al consumer previo mientras schema siga expand-only. No eliminar
 - Dependency tests: dominio/aplicación no importan Prisma, Express, `NotificationService` estático ni implementaciones de canales.
 - Auditoría de búsqueda: no quedan llamadas directas fuera de adapter temporal declarado; no hay `markAsRead` por ID sin ownership.
 - Reviewer independiente no encuentra P1/P2 bloqueantes; riesgos restantes tienen owner/fecha.
+
+## Estado de cierre — 2026-12-02 (Cerrada técnicamente; cutover en Render pendiente)
+
+- Código de Misión 1–4 y los workers de PostgreSQL/Outbox están implementados y migrados; el canal email permanece apagado por defecto según D8-5 hasta configurar secretos SMTP y allowlist.
+- Migración expand-only `20261201150000_notifications_phase8` aplicada en `appointments_test` y en `neondb` (`npx prisma migrate deploy`, 22/22 migraciones al día).
+- Verificación ejecutada tras el último cambio (`2026-12-02`):
+  - `npx tsc --noEmit`, `npx tsc -p tsconfig.build.json --noEmit` y `npx prisma validate`: 0 errores.
+  - Integración PostgreSQL + Redis (`RUN_NOTIFICATION_INTEGRATION=1`, `RUN_OUTBOX_INTEGRATION=1`): **18/18 aprobadas** (`notifications.service.unit.test.ts` 7/7, `notification-delivery-retention.integration.test.ts` 3/3, `appointment-outbox-dispatcher.integration.test.ts` 8/8).
+  - Unitarios afectados en Catalog, Profiles y Auth: **37/37 aprobadas**.
+  - Revisión de `src/middlewares/role.middleware.ts`: sin hallazgos.
+  - `git diff --check`: sin errores.
+- **Pendiente operativo:** realizar el push/despliegue en Render y confirmar en runtime métricas, observación de DLQ y reversa si se habilita email/cutover en vivo.
