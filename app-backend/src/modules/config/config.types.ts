@@ -13,8 +13,8 @@ export interface UserConfig {
   theme: Theme;
   layout: LayoutType;
 
-  notificationsEnabled: boolean;
-  preferences?: Record<string, any> | null;
+  preferences: Record<string, never>;
+  schemaVersion: number;
 
   createdAt: Date;
   updatedAt: Date;

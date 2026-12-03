@@ -494,7 +494,7 @@ La XOR actual de participante no está garantizada en DB; `create-guest` carece 
 
 ## Fase 8 — Notifications
 
-**Estado: `READY FOR REVIEW / NO APROBADA PARA IMPLEMENTACIÓN`.** Plan de trabajo y decisiones en [FASE8_NOTIFICATIONS/00-PLAN.md](FASE8_NOTIFICATIONS/00-PLAN.md). El bounded context y la implementación legacy ya existen; esta fase los migra, no parte de un módulo vacío.
+**Estado: `IMPLEMENTACIÓN DE CÓDIGO COMPLETADA; DESPLIEGUE/OBSERVACIÓN EN RENDER PENDIENTE`.** El cierre técnico está documentado en [FASE8_NOTIFICATIONS/05-INTEGRACION-CIERRE.md](FASE8_NOTIFICATIONS/05-INTEGRACION-CIERRE.md). El commit `017d743` está guardado localmente en `develop` y no se ha hecho push; no se presume despliegue ni observación operativa.
 
 ### Objetivo y baseline observado
 
@@ -554,56 +554,13 @@ La inspección encontró estados y auditoría de pago manuales en Appointments (
 
 ## Fase 9 — Reviews y Preferences
 
-### Reviews
-
-- validar que la cita es reseñable;
-- impedir reseñas duplicadas;
-- separar actualización de rating;
-- publicar evento de reseña;
-- verificar acceso por tenant.
-
-### Preferences
-
-- mover `CustomConfig` a `preferences`;
-- separar lectura y actualización;
-- definir si es dato personal o tenant-owned;
-- validar que el usuario solo modifique su configuración.
-
-### Criterios de aceptación
-
-- [ ] una reseña solo puede provenir de una cita elegible;
-- [ ] el profesional no puede reseñarse a sí mismo;
-- [ ] rating y reseña tienen consistencia transaccional definida;
-- [ ] preferencias no se usan como configuración global de tenant sin un modelo separado.
+**Estado: `IMPLEMENTADA PARA PORTAFOLIO / CIERRE OPERATIVO Y CUTOVER BLOQUEADOS`.** Ver [00-PLAN.md](FASE9_REVIEWS_PREFERENCES/00-PLAN.md) y [04-MIGRACION-PRUEBAS-CIERRE.md](FASE9_REVIEWS_PREFERENCES/04-MIGRACION-PRUEBAS-CIERRE.md). La deuda aceptada es validar la purga en una base aislada; la purga automática y su worker siguen deshabilitados. Regresión amplia, revisión independiente y aprobación cualificada de Legal/Privacidad siguen pendientes. Hasta entonces, solo datos sintéticos.
 
 ---
 
 ## Fase 10 — Endurecimiento SaaS
 
-### Objetivo
-
-Preparar operación multi-tenant confiable.
-
-### Alcance
-
-- outbox transaccional;
-- jobs tenant-aware;
-- storage con prefijo de tenant;
-- límites por plan;
-- auditoría;
-- métricas y logs por tenant;
-- backups y restauración;
-- pruebas de aislamiento;
-- revisión de índices y políticas de borrado.
-
-### Criterios de aceptación
-
-- [ ] todos los eventos importantes son recuperables;
-- [ ] los workers no procesan datos sin tenant;
-- [ ] los archivos no pueden cruzar tenants;
-- [ ] existen métricas de errores por tenant;
-- [ ] existe una estrategia de migración y rollback;
-- [ ] se ha probado restauración en staging.
+**Estado: `EN CURSO POR MISIÓN`.** D10-1..D10-12 aprobadas por el owner el 2026-12-02. Misión 1 está autorizada para implementación tras registrar su revisión técnica, alcance y validación en [aislamiento y workers](FASE10_HARDENING_SAAS/02-AISLAMIENTO-Y-WORKERS.md); misiones 2–4 conservan gates pendientes. Ver [plan](FASE10_HARDENING_SAAS/00-PLAN.md), [decisiones](FASE10_HARDENING_SAAS/01-DECISIONES.md), [datos, auditoría y storage](FASE10_HARDENING_SAAS/03-DATOS-AUDITORIA-STORAGE.md), [operación y recuperación](FASE10_HARDENING_SAAS/04-OPERACION-Y-RECUPERACION.md) y [pruebas/cierre](FASE10_HARDENING_SAAS/05-PRUEBAS-Y-CIERRE.md). La autorización no permite producción, cutover ni habilitar la purga de Fase 9.
 
 ---
 
@@ -621,9 +578,9 @@ Esta sección no implementa ninguna fase. Define qué decisiones deben estar cer
 | Fase 5 — Catalog | Las decisiones de catálogo global versus tenant-owned, propiedad de `Specialty`, regla para servicios reservables y efecto de cambios con citas futuras fueron **aprobadas e implementadas** en [FASE5_CATALOG/00-PLAN.md](FASE5_CATALOG/00-PLAN.md) y cerradas en [FASE5_CATALOG/08-INTEGRACION-CIERRE.md](FASE5_CATALOG/08-INTEGRACION-CIERRE.md). El contrato Profiles de D5 (suspender `ProfessionalProfile` al revocar la última `ProfessionalSpecialty` aprobada, en la misma unidad transaccional) quedó integrado. |
 | Fase 6 — Scheduling | D0-1–D0-9 **aprobadas** en [FASE6_SCHEDULING/01-DECISIONES.md](FASE6_SCHEDULING/01-DECISIONES.md): timezone IANA, ruta/actor de configuración, lock compartido por cambios de zona, Create/Update/Deactivate (adquirido antes de leer estado) y reservas normales/guest, pruebas de carreras entre mutaciones y con reservas, DST, fecha civil/mapeo histórico, semana ISO, agenda global profile-owned (Fase 3 E), autoridad/excepciones, reglas de slots, constraint contra solapamientos y cambios compatibles con citas. Implementación por misiones **cerrada**: Misión 0 aprobada; Misión 1 (`APROBADA / CLOSED`, 2026-11-15) en [FASE6_SCHEDULING/02-TIEMPO-Y-MIGRACION.md](FASE6_SCHEDULING/02-TIEMPO-Y-MIGRACION.md); Misión 2 (`APROBADA / CLOSED`, 2026-11-15) en [FASE6_SCHEDULING/03-OWNERSHIP-AGENDA.md](FASE6_SCHEDULING/03-OWNERSHIP-AGENDA.md); Misión 3 (gestión de horarios) **`APROBADA / CLOSED` el 2026-11-15** (dos hallazgos P2 corregidos) en [FASE6_SCHEDULING/04-GESTION-HORARIOS.md](FASE6_SCHEDULING/04-GESTION-HORARIOS.md); Misión 4 (cálculo de disponibilidad) **`APROBADA / CLOSED` el 2026-11-15** (P2 de alineación de slot en la reserva de invitado corregido y re-revisado) en [FASE6_SCHEDULING/05-DISPONIBILIDAD.md](FASE6_SCHEDULING/05-DISPONIBILIDAD.md); Misión 5 (garantía contra reservas solapadas) **`APROBADA / CLOSED` el 2026-11-15** (constraint `EXCLUDE USING gist` con guardián NULL corregido en validación) en [FASE6_SCHEDULING/06-CONCURRENCIA.md](FASE6_SCHEDULING/06-CONCURRENCIA.md); y Misión 6 (integración, retirada del módulo legacy `src/modules/schedule/` y cierre) **`APROBADA / CLOSED` el 2026-11-15** en [FASE6_SCHEDULING/07-INTEGRACION-CIERRE.md](FASE6_SCHEDULING/07-INTEGRACION-CIERRE.md). **Fase 6 `CLOSED / APPROVED` el 2026-11-15**; los snapshots históricos y las políticas de cancelación/pago pasan explícitamente a Fase 7. |
 | Fase 7 — Appointments | **`CLOSED / APPROVED` (2026-11-21)** en [FASE7_APPOINTMENTS/00-PLAN.md](FASE7_APPOINTMENTS/00-PLAN.md): D0-1–D0-12 implementadas y aprobadas; participante XOR, idempotencia/retención guest, snapshots históricos, lifecycle/auditoría append-only, outbox transaccional, cursor HMAC y desacoplamiento con puertos (`AppointmentReviewEligibilityPort`). Se retiró el monolito `appointments.service.ts`. |
-| Fase 8 — Notifications | D8-1–D8-10 en revisión en [FASE8_NOTIFICATIONS/01-DECISIONES.md](FASE8_NOTIFICATIONS/01-DECISIONES.md): ownership, eventos/transport durable, audience user/tenant, canales/consentimiento, retry/idempotencia, retención y HTTP. El bounded context ya existe como implementación legacy; no confundirlo con `NotificationService` estático actual. |
-| Fase 9 — Reviews y Preferences | Reviews requiere decisión sobre rating derivado/proyección, moderación/eliminación, visibilidad y retención. Preferences requiere decidir si `CustomConfig` es personal, tenant-owned o dividido. Preferences puede evolucionar parcialmente después de Identity si su alcance tenant queda explícitamente pendiente. |
-| Fase 10 — Endurecimiento SaaS | Deben estar cerrados tenant resolution, retención/anonimización, auditoría administrativa, canales/eventos, storage tenant-aware, límites operativos y criterios de recuperación. |
+| Fase 8 — Notifications | Implementación de código y migración reportadas completas; despliegue/observación en Render pendiente. Ver [FASE8_NOTIFICATIONS/05-INTEGRACION-CIERRE.md](FASE8_NOTIFICATIONS/05-INTEGRACION-CIERRE.md). |
+| Fase 9 — Reviews y Preferences | Implementada para portafolio; cutover bloqueado por purga aislada no verificada, worker deshabilitado, revisión independiente, regresión amplia y aprobación Legal/Privacidad cualificada. Ver [FASE9_REVIEWS_PREFERENCES/04-MIGRACION-PRUEBAS-CIERRE.md](FASE9_REVIEWS_PREFERENCES/04-MIGRACION-PRUEBAS-CIERRE.md). |
+| Fase 10 — Endurecimiento SaaS | D10-1..D10-12 **aprobadas por el owner el 2026-12-02**; Misión 1 autorizada tras su gate técnico. Misiones 2–4 pendientes de gates por misión. No habilitar producción, cutover ni purga de Fase 9; usar datos sintéticos hasta gates de despliegue y credenciales. |
 
 Estas precondiciones distinguen dependencia conceptual, decisión de negocio y orden de migración. No constituyen implementación ni crean contratos ejecutables.
 

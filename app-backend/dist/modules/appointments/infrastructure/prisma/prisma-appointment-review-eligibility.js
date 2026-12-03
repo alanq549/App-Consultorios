@@ -16,18 +16,22 @@ class PrismaAppointmentReviewEligibility {
             select: {
                 id: true,
                 status: true,
+                tenantIdSnapshot: true,
                 professionalProfileId: true,
                 professional: { select: { userId: true } },
+                clientProfile: { select: { userId: true } },
                 review: { select: { appointmentId: true } },
             },
         });
-        if (!appointment)
+        if (!appointment || !appointment.clientProfile)
             return null;
         return {
             appointmentId: appointment.id,
             status: appointment.status,
             professionalProfileId: appointment.professionalProfileId,
             professionalUserId: appointment.professional.userId,
+            clientUserId: appointment.clientProfile.userId,
+            tenantIdSnapshot: appointment.tenantIdSnapshot,
             hasReview: appointment.review !== null,
         };
     }
@@ -52,33 +56,6 @@ class PrismaAppointmentReviewEligibility {
             select: { id: true },
         });
         return appointments.map(({ id }) => id);
-    }
-    async findProfessionalReviews(professionalProfileId) {
-        return prisma_1.default.review.findMany({
-            where: {
-                appointment: {
-                    professionalProfileId,
-                },
-            },
-            select: {
-                id: true,
-                appointmentId: true,
-                rating: true,
-                comment: true,
-                createdAt: true,
-                updatedAt: true,
-                appointment: {
-                    select: {
-                        clientProfile: {
-                            select: { name: true, lastName: true, avatar: true },
-                        },
-                    },
-                },
-            },
-            orderBy: {
-                createdAt: "desc",
-            },
-        });
     }
 }
 exports.PrismaAppointmentReviewEligibility = PrismaAppointmentReviewEligibility;

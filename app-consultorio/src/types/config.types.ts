@@ -6,5 +6,6 @@ export interface CustomConfig {
   language: Language;
   theme: Theme;
   layout: Layout;
-  notificationsEnabled: boolean;
+  preferences: Record<string, never>;
+  schemaVersion: number;
 }

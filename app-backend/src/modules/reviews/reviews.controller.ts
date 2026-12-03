@@ -1,8 +1,17 @@
 import { Request, Response, NextFunction } from "express";
 import { ReviewsService } from "./reviews.service";
-import { CreateReviewDTO, GetReviewsByAppointmentsDTO } from "./reviews.dto";
+import { CreateReviewDTO, GetReviewsByAppointmentsDTO, ModerateReviewDTO } from "./reviews.dto";
 
 export class ReviewsController {
+  static async moderate(req: Request, res: Response, next: NextFunction) {
+    try {
+      const reviewId = Number(req.params.reviewId);
+      if (!Number.isInteger(reviewId) || reviewId < 1) return res.status(400).json({message: "Invalid review id"});
+      const {action, reasonCode, reasonText, rating, comment} = ModerateReviewDTO.parse(req.body);
+      const review = await ReviewsService.moderate({reviewId, actorUserId: req.user!.id, action, reasonCode, reasonText, rating, comment});
+      return res.json(review);
+    } catch (err) { next(err); }
+  }
   // crear review
   static async create(req: Request, res: Response, next: NextFunction) {
     try {

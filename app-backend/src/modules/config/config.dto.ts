@@ -11,11 +11,12 @@ export const UpdateConfigDTO = z.object({
   theme: z.nativeEnum(Theme).optional(),
   layout: z.nativeEnum(LayoutType).optional(),
 
+  // Campo legacy aceptado durante el puente HTTP. false solo añade opt-outs de email; true nunca concede consentimiento.
   notificationsEnabled: z.boolean().optional(),
 
   // libre para el futuro (ej: tamaños, colores, accesibilidad)
-  preferences: z.record(z.string(), z.any()).optional(),
-});
+  preferences: z.object({}).strict().optional(),
+}).strict();
 
 export const ConfigResponseDTO = z.object({
   id: z.number(),
@@ -24,9 +25,8 @@ export const ConfigResponseDTO = z.object({
   language: z.nativeEnum(Language),
   theme: z.nativeEnum(Theme),
   layout: z.nativeEnum(LayoutType),
-  notificationsEnabled: z.boolean(),
-
-  preferences: z.any().nullable(),
+  preferences: z.object({}),
+  schemaVersion: z.number(),
 
   createdAt: z.date(),
   updatedAt: z.date(),

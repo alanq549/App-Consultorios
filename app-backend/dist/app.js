@@ -54,6 +54,7 @@ app.use("/api/appointments", appointments_routes_1.default);
 app.use("/api/professionals", app_wiring_1.professionalProfileRouter);
 app.use("/api/services", app_wiring_1.serviceOfferRouter);
 app.use("/api/schedules", app_wiring_1.scheduleRouter);
+app.use("/api/payments", app_wiring_1.paymentRouter);
 app.use("/api/notifications", notifications_routes_1.default);
 app.use("/api/reviews", reviews_routes_1.default);
 // siempre al final:

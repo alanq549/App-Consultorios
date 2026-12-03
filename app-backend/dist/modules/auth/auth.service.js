@@ -12,7 +12,6 @@ const client_1 = require("@prisma/client");
 const auth_mail_1 = require("./auth.mail");
 const media_1 = require("../../src/core/config/media");
 const AppError_1 = require("../../src/shared/errors/AppError");
-const notifications_service_1 = require("../notifications/notifications.service");
 const prisma_transaction_context_1 = require("../../src/shared/database/prisma-transaction-context");
 class AuthService {
     /**
@@ -29,6 +28,12 @@ class AuthService {
                 "Asegúrese de conectar las dependencias desde el composition root.");
         }
         return contract;
+    }
+    static getNotificationPublisher() {
+        const publisher = AuthService.dependencies?.notifications;
+        if (!publisher)
+            throw new Error("[AuthService] NotificationEventPublisherPort no ha sido inyectado.");
+        return publisher;
     }
     // registro con creación de perfil y envío de email de verificación
     static async register(data, depsOverride) {
@@ -74,7 +79,7 @@ class AuthService {
                         },
                     });
                 }
-                await tx.customConfig.create({ data: { userId: user.id } });
+                await AuthService.dependencies.preferences.provision(user.id, (0, prisma_transaction_context_1.createPrismaTransactionContext)(tx));
                 const token = crypto_1.default.randomBytes(32).toString("hex");
                 const tokenHash = crypto_1.default
                     .createHash("sha256")
@@ -87,6 +92,7 @@ class AuthService {
                         expiresAt: new Date(Date.now() + 10 * 60 * 1000),
                     },
                 });
+                await AuthService.getNotificationPublisher().notifyWelcome(user.id, (0, prisma_transaction_context_1.createPrismaTransactionContext)(tx));
                 return { user, token };
             });
             /// enviar email de verificación (token plano, no hash)
@@ -95,13 +101,6 @@ class AuthService {
             }
             catch (err) {
                 console.error("Error enviando email:", err);
-            }
-            // Crear notificación de bienvenida (fuera de la transacción principal)
-            try {
-                await notifications_service_1.NotificationService.notifyWelcome(user.id);
-            }
-            catch (err) {
-                console.error("Error creando notificación de bienvenida:", err);
             }
             const response = {
                 id: user.id,

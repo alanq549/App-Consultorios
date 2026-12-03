@@ -10,7 +10,8 @@ export interface UserConfig {
   language: "ES" | "EN";
   theme: "LIGHT" | "DARK";
   layout: "SIDEBAR" | "TOPBAR";
-  notificationsEnabled: boolean;
+  preferences: Record<string, never>;
+  schemaVersion: number;
 }
 
 /* ===== PROFILES ===== */

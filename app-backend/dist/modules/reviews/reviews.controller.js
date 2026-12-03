@@ -4,6 +4,19 @@ exports.ReviewsController = void 0;
 const reviews_service_1 = require("./reviews.service");
 const reviews_dto_1 = require("./reviews.dto");
 class ReviewsController {
+    static async moderate(req, res, next) {
+        try {
+            const reviewId = Number(req.params.reviewId);
+            if (!Number.isInteger(reviewId) || reviewId < 1)
+                return res.status(400).json({ message: "Invalid review id" });
+            const { action, reasonCode, reasonText, rating, comment } = reviews_dto_1.ModerateReviewDTO.parse(req.body);
+            const review = await reviews_service_1.ReviewsService.moderate({ reviewId, actorUserId: req.user.id, action, reasonCode, reasonText, rating, comment });
+            return res.json(review);
+        }
+        catch (err) {
+            next(err);
+        }
+    }
     // crear review
     static async create(req, res, next) {
         try {

@@ -13,7 +13,8 @@ export interface ConfigResponse {
   language: Language;
   theme: Theme;
   layout: LayoutType;
-  notificationsEnabled: boolean;
+  preferences: Record<string, never>;
+  schemaVersion: number;
 }
 
 export interface MeResponse<TProfile = unknown> {

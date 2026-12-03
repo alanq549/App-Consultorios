@@ -36,17 +36,48 @@ class PrismaGuestRetentionRepository {
     }
     async upsertEligibility(guestId, eligibleAt, tx) {
         const db = tx ? (0, prisma_transaction_context_1.extractPrismaClientFromContext)(tx) : this.client;
-        await db.guestRetention.upsert({
+        // Operación atómica en PostgreSQL con preservación del máximo bajo bloqueo de fila (ON CONFLICT)
+        if (typeof db.$executeRaw === "function") {
+            await db.$executeRaw `
+        INSERT INTO "GuestRetention" ("guestId", "eligibleAt", "status", "updatedAt")
+        VALUES (${guestId}, ${eligibleAt}, 'PENDING'::"GuestRetentionStatus", clock_timestamp())
+        ON CONFLICT ("guestId")
+        DO UPDATE SET
+          "eligibleAt" = CASE
+            WHEN "GuestRetention"."eligibleAt" IS NULL THEN EXCLUDED."eligibleAt"
+            WHEN EXCLUDED."eligibleAt" IS NULL THEN "GuestRetention"."eligibleAt"
+            ELSE GREATEST("GuestRetention"."eligibleAt", EXCLUDED."eligibleAt")
+          END,
+          "updatedAt" = clock_timestamp()
+      `;
+            return;
+        }
+        const existing = await db.guestRetention.findUnique({
             where: { guestId },
-            create: {
-                guestId,
-                eligibleAt,
-                status: "PENDING",
-            },
-            update: {
-                eligibleAt,
-            },
+            select: { eligibleAt: true },
         });
+        if (!existing) {
+            await db.guestRetention.create({
+                data: {
+                    guestId,
+                    eligibleAt,
+                    status: "PENDING",
+                },
+            });
+        }
+        else {
+            // Conservar la fecha máxima entre la existente y la nueva
+            const shouldUpdate = eligibleAt != null &&
+                (!existing.eligibleAt || eligibleAt.getTime() > existing.eligibleAt.getTime());
+            if (shouldUpdate) {
+                await db.guestRetention.update({
+                    where: { guestId },
+                    data: {
+                        eligibleAt,
+                    },
+                });
+            }
+        }
     }
     async claimBatchForAnonymization(batchSize, leaseDurationMinutes, leaseToken) {
         return this.client.$transaction(async (tx) => {
@@ -255,6 +286,27 @@ class PrismaGuestRetentionRepository {
                     phone: null,
                 },
             });
+            // Limpiar PII residual en BookingHold vinculados a las citas de este guest
+            const appointmentIds = appointments.map((a) => a.id);
+            if (appointmentIds.length > 0) {
+                const intents = await tx.paymentIntent.findMany({
+                    where: { appointmentId: { in: appointmentIds } },
+                    select: { bookingHoldId: true },
+                });
+                const holdIds = intents
+                    .map((i) => i.bookingHoldId)
+                    .filter((id) => id != null);
+                if (holdIds.length > 0) {
+                    await tx.bookingHold.updateMany({
+                        where: { id: { in: holdIds } },
+                        data: {
+                            guestName: null,
+                            guestEmail: null,
+                            guestPhone: null,
+                        },
+                    });
+                }
+            }
             await tx.guestRetention.update({
                 where: { guestId },
                 data: {

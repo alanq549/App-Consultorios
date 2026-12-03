@@ -1,7 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.AdminController = void 0;
-const notifications_service_1 = require("../../src/modules/notifications/notifications.service");
 const prisma_professional_profile_repository_1 = require("../../src/modules/profiles/infrastructure/prisma/prisma-professional-profile-repository");
 const prisma_catalog_specialty_checker_1 = require("../../src/modules/profiles/infrastructure/prisma/prisma-catalog-specialty-checker");
 const review_professional_profile_use_case_1 = require("../../src/modules/profiles/application/use-cases/review-professional-profile.use-case");
@@ -11,16 +10,20 @@ const get_all_profiles_use_case_1 = require("../../src/modules/profiles/applicat
 const profile_errors_1 = require("../../src/modules/profiles/domain/profile-errors");
 const professionalProfileRepo = new prisma_professional_profile_repository_1.PrismaProfessionalProfileRepository();
 const specialtyChecker = new prisma_catalog_specialty_checker_1.PrismaCatalogSpecialtyChecker();
+let notificationPublisher;
 const notificationAdapter = {
-    notifyProfileApproved: (userId) => notifications_service_1.NotificationService.notifyProfileApproved(userId),
-    notifyProfileRejected: (userId) => notifications_service_1.NotificationService.notifyProfileRejected(userId),
-    notifyProfileSuspended: (userId) => notifications_service_1.NotificationService.notifyProfileSuspended(userId),
+    notifyProfileApproved: (userId, tx) => notificationPublisher?.notifyProfileApproved(userId, tx) ?? Promise.reject(new Error("Notifications publisher not configured")),
+    notifyProfileRejected: (userId, tx) => notificationPublisher?.notifyProfileRejected(userId, tx) ?? Promise.reject(new Error("Notifications publisher not configured")),
+    notifyProfileSuspended: (userId, tx) => notificationPublisher?.notifyProfileSuspended(userId, tx) ?? Promise.reject(new Error("Notifications publisher not configured")),
 };
 const reviewProfessionalProfileUseCase = new review_professional_profile_use_case_1.ReviewProfessionalProfileUseCase(professionalProfileRepo, specialtyChecker, notificationAdapter);
 const setProfessionalStatusUseCase = new set_professional_status_use_case_1.SetProfessionalStatusUseCase(professionalProfileRepo, specialtyChecker, notificationAdapter);
 const getPendingProfilesUseCase = new get_pending_profiles_use_case_1.GetPendingProfilesUseCase(professionalProfileRepo);
 const getAllProfilesUseCase = new get_all_profiles_use_case_1.GetAllProfilesUseCase(professionalProfileRepo);
 class AdminController {
+    static injectNotificationPublisher(publisher) {
+        notificationPublisher = publisher;
+    }
     static async reviewProfessionalProfile(req, res) {
         try {
             const profileId = Number(req.params.profileId);

@@ -3,6 +3,7 @@
 /// Protege las rutas verificando el token JWT y controlando los permisos por rol.
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.authMiddleware = authMiddleware;
+exports.optionalAuthMiddleware = optionalAuthMiddleware;
 exports.authorizeRole = authorizeRole;
 const jwt_access_token_service_1 = require("../src/modules/identity/infrastructure/jwt-access-token-service");
 const accessTokenService = new jwt_access_token_service_1.JwtAccessTokenService();
@@ -18,6 +19,22 @@ function authMiddleware(req, res, next) {
     try {
         // La validación y verificación JWT pertenecen a Identity.
         req.user = accessTokenService.verify(token);
+        next();
+    }
+    catch {
+        return res.status(401).json({ message: "Token inválido o expirado" });
+    }
+}
+function optionalAuthMiddleware(req, res, next) {
+    const authHeader = req.get("authorization");
+    if (!authHeader) {
+        return next();
+    }
+    if (!authHeader.startsWith("Bearer ")) {
+        return res.status(401).json({ message: "Authorization inválido" });
+    }
+    try {
+        req.user = accessTokenService.verify(authHeader.slice("Bearer ".length));
         next();
     }
     catch {

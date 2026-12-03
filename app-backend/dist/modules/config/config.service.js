@@ -4,38 +4,23 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ConfigService = void 0;
-// src/modules/config/config.service.ts
+const preferences_service_1 = require("@/modules/preferences/preferences.service");
+const notifications_service_1 = require("../../src/modules/notifications/notifications.service");
 const prisma_1 = __importDefault(require("../../src/shared/database/prisma"));
+const prisma_transaction_context_1 = require("../../src/shared/database/prisma-transaction-context");
+/** Fachada de compatibilidad HTTP; Preferences y Notifications siguen siendo dueños de sus datos. */
 class ConfigService {
-    static async getByUser(userId) {
-        const config = await prisma_1.default.customConfig.findUnique({
-            where: { userId },
-            // filtramos y devolvemos solo los campos necesarios
-            select: {
-                id: true,
-                userId: true,
-                language: true,
-                theme: true,
-                layout: true,
-                preferences: true,
-                notificationsEnabled: true,
-                //  createdAt y updatedAt  no se incluyen
-            },
-        });
-        // si no se encuentra la configuracion, lanzamos un error
-        if (!config) {
-            throw new Error("Configuración no encontrada");
-        }
-        // devolvemos la configuracion encontrda
-        return config;
-    }
-    // actualizacion de la configuracion del usuario
+    static getByUser(userId) { return preferences_service_1.PreferencesService.get(userId); }
     static async update(userId, data) {
-        const config = await prisma_1.default.customConfig.update({
-            where: { userId },
-            data,
+        const { notificationsEnabled, ...preferences } = data;
+        return prisma_1.default.$transaction(async (tx) => {
+            const context = (0, prisma_transaction_context_1.createPrismaTransactionContext)(tx);
+            const updated = await preferences_service_1.PreferencesService.update(userId, preferences, context);
+            // Legacy false solo comunica opt-out. true no se interpreta como consentimiento.
+            if (notificationsEnabled === false)
+                await notifications_service_1.NotificationService.applyLegacyEmailOptOut(userId, context);
+            return updated;
         });
-        return config;
     }
 }
 exports.ConfigService = ConfigService;

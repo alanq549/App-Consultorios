@@ -26,6 +26,7 @@ import type { OfferAppointmentPolicyPort } from "@/modules/catalog/application/p
 import { PrismaNotificationEventPublisher } from "@/modules/notifications/infrastructure/prisma/prisma-notification-event-publisher";
 import { NotificationsServiceAdapter } from "@/modules/catalog/infrastructure/adapters/notification-event-publisher.adapter";
 import { ReviewsService } from "@/modules/reviews/reviews.service";
+import { PreferencesProvisioningAdapter } from "@/modules/preferences/infrastructure/preferences-provisioning.adapter";
 
 import { createAdminRouter } from "@/modules/admin/admin.routes";
 import { createProfessionalProfileRouter } from "@/modules/users/professionalprofile/professionalprofile.routes";
@@ -128,7 +129,7 @@ export const schedulingContainer = createSchedulingCompositionRoot({
 export const scheduleRouter = schedulingContainer.scheduleRouter;
 
 // ── 5. Inyección de dependencias desde Composition Root hacia módulos de negocio
-AuthService.injectDependencies({ catalogTaxonomy: catalogTaxonomyService, notifications: notificationPublisher });
+AuthService.injectDependencies({ catalogTaxonomy: catalogTaxonomyService, notifications: notificationPublisher, preferences: new PreferencesProvisioningAdapter() });
 
 // Appointments consume el contrato `CatalogReader` de Catalog (Misión 5): lectura reservable
 // tipada y tenant-aware, sin importar el repositorio Prisma ni las tablas del catálogo. La

@@ -1,21 +1,23 @@
 "use strict";
 /// ARCHIVO: src/modules/catalog/infrastructure/adapters/notifications-service.adapter.ts
-/// Adaptador de notificaciones de Catalog que delega en NotificationService.
+/// Adaptador de eventos de Notifications hacia el contrato productor de Catalog.
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.NotificationsServiceAdapter = void 0;
-const notifications_service_1 = require("../../../../src/modules/notifications/notifications.service");
 class NotificationsServiceAdapter {
+    constructor(publisher) {
+        this.publisher = publisher;
+    }
     async notifySpecialtyRequested(professionalId) {
-        await notifications_service_1.NotificationService.notifySpecialtyRequested(professionalId);
+        await this.publisher.notifySpecialtyRequested(professionalId);
     }
     async notifySpecialtyApproved(professionalId) {
-        await notifications_service_1.NotificationService.notifySpecialtyApproved(professionalId);
+        await this.publisher.notifySpecialtyApproved(professionalId);
     }
     async notifySpecialtyRejected(professionalId) {
-        await notifications_service_1.NotificationService.notifySpecialtyRejected(professionalId);
+        await this.publisher.notifySpecialtyRejected(professionalId);
     }
     async notifyProfileSuspended(professionalId) {
-        await notifications_service_1.NotificationService.notifyProfileSuspended(professionalId);
+        await this.publisher.notifyProfileSuspended(professionalId);
     }
 }
 exports.NotificationsServiceAdapter = NotificationsServiceAdapter;

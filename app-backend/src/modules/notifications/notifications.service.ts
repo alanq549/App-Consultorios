@@ -8,6 +8,9 @@ import { extractPrismaClientFromContext } from "@/shared/database/prisma-transac
 
 type NotificationTenantScope = number | null;
 
+/** Review solicitations/alerts are optional. Booking, welcome and account/system notices are operational. */
+export const LEGACY_FALSE_EMAIL_OPTOUT_TYPES = [NotificationType.REVIEW_REQUEST] as const;
+
 function tenantWhere(tenantId: NotificationTenantScope) {
   return tenantId === null
     ? { tenantIdSnapshot: null }
@@ -26,6 +29,19 @@ async function assertTenantAuthorization(userId: number, tenantId: NotificationT
 }
 
 export class NotificationService {
+
+  static async applyLegacyEmailOptOut(
+    userId: number,
+    txContext?: TransactionContext,
+    types: readonly NotificationType[] = LEGACY_FALSE_EMAIL_OPTOUT_TYPES,
+  ) {
+    const db = extractPrismaClientFromContext(txContext);
+    return Promise.all(types.map(type => db.notificationPreference.upsert({
+      where: {userId_channel_type: {userId, channel: "EMAIL", type}},
+      create: {userId, channel: "EMAIL", type, enabled: false},
+      update: {enabled: false},
+    })));
+  }
 
   static async getEmailPreferences(userId: number) {
     return prisma.notificationPreference.findMany({ where: { userId, channel: "EMAIL" }, orderBy: { type: "asc" } });

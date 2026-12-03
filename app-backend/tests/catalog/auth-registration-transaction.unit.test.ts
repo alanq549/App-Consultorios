@@ -43,6 +43,7 @@ describe("Frontera transaccional Auth -> Catalog — Pruebas unitarias de coordi
     AuthService.injectDependencies({
       catalogTaxonomy: new CatalogTaxonomyService(new PrismaSpecialtyRepository()),
       notifications: { notifyWelcome: vi.fn().mockResolvedValue(undefined) } as unknown as NotificationEventPublisherPort,
+      preferences: { provision: vi.fn().mockResolvedValue(undefined) },
     });
   });
 

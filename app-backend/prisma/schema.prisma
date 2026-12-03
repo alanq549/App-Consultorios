@@ -21,16 +21,17 @@ model User {
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
-  notifications        Notification[]
+  notifications           Notification[]
   notificationPreferences NotificationPreference[]
-  verificationAttempts VerificationAttempt[]
-  passwordResets       PasswordReset[]
-  refreshTokens        RefreshToken[]
+  verificationAttempts    VerificationAttempt[]
+  passwordResets          PasswordReset[]
+  refreshTokens           RefreshToken[]
 
   adminProfile        AdminProfile?
   clientProfile       ClientProfile?
   professionalProfile ProfessionalProfile?
   customConfig        CustomConfig?
+  personalPreferences PersonalPreferences?
 
   tenantMemberships TenantMembership[]
 
@@ -454,48 +455,48 @@ model GuestClient {
 }
 
 model Appointment {
-  id                    Int               @id @default(autoincrement())
-  clientProfileId       Int?
-  guestId               Int?
-  serviceId             Int
-  professionalProfileId Int
+  id                           Int                       @id @default(autoincrement())
+  clientProfileId              Int?
+  guestId                      Int?
+  serviceId                    Int
+  professionalProfileId        Int
   /// Fecha civil (`YYYY-MM-DD`) codificada a medianoche UTC. Se conserva junto a `startMin/endMin`
   /// como hora local; el instante autoritativo vive en `startsAt/endsAt`.
-  date                  DateTime
-  startMin              Int
-  endMin                Int
+  date                         DateTime
+  startMin                     Int
+  endMin                       Int
   /// Zona horaria IANA con la que se interpretó la cita al reservarla (snapshot, D0-1). Los cambios
   /// posteriores de zona del profesional no reinterpretan esta cita. `null` solo en filas legacy
   /// previas al backfill de Fase 6.
-  timeZone              String?
+  timeZone                     String?
   /// Instante UTC autoritativo de inicio (`Timestamptz(3)`), derivado al reservar y no recalculado.
-  startsAt              DateTime? @db.Timestamptz(3)
+  startsAt                     DateTime?                 @db.Timestamptz(3)
   /// Instante UTC autoritativo de fin (`Timestamptz(3)`): `startsAt + duración` (tiempo transcurrido, D0-8).
-  endsAt                DateTime? @db.Timestamptz(3)
-  status                AppointmentStatus @default(PENDING)
-  payment               PaymentStatus     @default(PENDING)
-  serviceNameSnapshot           String?
-  serviceDescriptionSnapshot    String?
-  servicePriceSnapshot          Decimal?         @db.Decimal(10, 2)
-  serviceCurrencySnapshot       String?
-  serviceDurationMinSnapshot    Int?
-  professionalNameSnapshot      String?
-  professionalLastNameSnapshot  String?
-  tenantIdSnapshot              Int?
-  affiliationIdSnapshot         Int?
-  snapshotStatus                AppointmentSnapshotStatus @default(LEGACY_UNVERIFIED)
-  creationSource                AppointmentCreationSource  @default(LEGACY_UNKNOWN)
-  lifecycleVersion              Int                        @default(1)
-  notes                 String?
-  createdAt             DateTime          @default(now())
-  updatedAt             DateTime          @updatedAt
+  endsAt                       DateTime?                 @db.Timestamptz(3)
+  status                       AppointmentStatus         @default(PENDING)
+  payment                      PaymentStatus             @default(PENDING)
+  serviceNameSnapshot          String?
+  serviceDescriptionSnapshot   String?
+  servicePriceSnapshot         Decimal?                  @db.Decimal(10, 2)
+  serviceCurrencySnapshot      String?
+  serviceDurationMinSnapshot   Int?
+  professionalNameSnapshot     String?
+  professionalLastNameSnapshot String?
+  tenantIdSnapshot             Int?
+  affiliationIdSnapshot        Int?
+  snapshotStatus               AppointmentSnapshotStatus @default(LEGACY_UNVERIFIED)
+  creationSource               AppointmentCreationSource @default(LEGACY_UNKNOWN)
+  lifecycleVersion             Int                       @default(1)
+  notes                        String?
+  createdAt                    DateTime                  @default(now())
+  updatedAt                    DateTime                  @updatedAt
 
-  clientProfile ClientProfile?      @relation(fields: [clientProfileId], references: [id], onDelete: Restrict)
-  guest         GuestClient?        @relation(fields: [guestId], references: [id], onDelete: Restrict)
-  service       Service             @relation(fields: [serviceId], references: [id])
-  professional  ProfessionalProfile @relation(fields: [professionalProfileId], references: [id])
-  review        Review?
-  notifications Notification[]
+  clientProfile      ClientProfile?                 @relation(fields: [clientProfileId], references: [id], onDelete: Restrict)
+  guest              GuestClient?                   @relation(fields: [guestId], references: [id], onDelete: Restrict)
+  service            Service                        @relation(fields: [serviceId], references: [id])
+  professional       ProfessionalProfile            @relation(fields: [professionalProfileId], references: [id])
+  review             Review?
+  notifications      Notification[]
   idempotencyRecords GuestIdempotencyRecord[]
   paymentTransitions AppointmentPaymentTransition[]
 
@@ -531,14 +532,93 @@ model AppointmentPaymentTransition {
 }
 
 model Review {
-  id            Int      @id @default(autoincrement())
-  appointmentId Int      @unique
-  rating        Int
-  comment       String?
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  id                    Int      @id @default(autoincrement())
+  appointmentId         Int      @unique
+  professionalProfileId Int?
+  tenantIdSnapshot      Int?
+  clientUserId          Int?
+  rating                Int
+  comment               String?
+  aggregateVersion      Int      @default(1)
+  publicationState      String   @default("PUBLISHED")
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
 
-  appointment Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  appointment Appointment @relation(fields: [appointmentId], references: [id], onDelete: Restrict)
+
+  @@index([professionalProfileId, tenantIdSnapshot, createdAt])
+}
+
+model ReviewModerationAudit {
+  id                       Int       @id @default(autoincrement())
+  reviewId                 Int
+  actorUserId              Int
+  action                   String
+  reasonCode               String
+  reasonText               String?
+  changedFields            String[]  @default([])
+  previousRating           Int?
+  newRating                Int?
+  previousCommentDigest    String?
+  newCommentDigest         String?
+  commentDigestKeyVersion  Int?
+  commentEvidenceExpiresAt DateTime?
+  commentEvidencePurgedAt  DateTime?
+  previousState            String
+  newState                 String
+  occurredAt               DateTime  @default(now()) @db.Timestamptz(3)
+
+  @@index([reviewId, occurredAt])
+  @@index([commentEvidenceExpiresAt, commentEvidencePurgedAt])
+}
+
+/// Transactional events owned by Reviews. Consumers apply them at least once and use
+/// (reviewId, aggregateVersion) to reject duplicates and stale state.
+model ReviewOutboxEvent {
+  id                    Int                @id @default(autoincrement())
+  eventId               String             @unique @default(uuid()) @db.Uuid
+  reviewId              Int
+  aggregateVersion      Int
+  eventType             String
+  professionalProfileId Int
+  publicationState      String
+  effectiveRating       Int?
+  status                ReviewOutboxStatus @default(PENDING)
+  attemptCount          Int                @default(0)
+  redriveCount          Int                @default(0)
+  nextAttemptAt         DateTime           @default(now()) @db.Timestamptz(3)
+  deadLetterAt          DateTime?          @db.Timestamptz(3)
+  lastErrorCode         String?
+  createdAt             DateTime           @default(now()) @db.Timestamptz(3)
+  processedAt           DateTime?          @db.Timestamptz(3)
+
+  @@unique([reviewId, aggregateVersion, eventType])
+  @@index([status, nextAttemptAt, createdAt, id])
+}
+
+model ReviewOutboxRedriveAudit {
+  id         Int      @id @default(autoincrement())
+  eventId    String   @db.Uuid
+  action     String   @default("REDRIVE")
+  generation Int
+  actorRef   String
+  reasonCode String
+  reasonText String?
+  occurredAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([eventId, generation])
+  @@index([eventId, occurredAt])
+}
+
+/// Profiles-owned projection cursor, keyed by the source Review identifier.
+model ProfessionalReviewRatingProjection {
+  reviewId              Int      @id
+  professionalProfileId Int
+  lastAppliedVersion    Int
+  effectiveRating       Int?
+  updatedAt             DateTime @updatedAt
+
+  @@index([professionalProfileId])
 }
 
 ////////////////////
@@ -546,126 +626,126 @@ model Review {
 ////////////////////
 
 model Notification {
-  id            Int              @id @default(autoincrement())
-  userId        Int
-  appointmentId Int?
-  type          NotificationType
-  title         String
-  message       String
-  isRead        Boolean          @default(false)
-  createdAt     DateTime         @default(now())
-  sourceEventId String?          @db.Uuid
+  id               Int              @id @default(autoincrement())
+  userId           Int
+  appointmentId    Int?
+  type             NotificationType
+  title            String
+  message          String
+  isRead           Boolean          @default(false)
+  createdAt        DateTime         @default(now())
+  sourceEventId    String?          @db.Uuid
   tenantIdSnapshot Int?
 
-  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
-  appointment Appointment? @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  user        User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  appointment Appointment?           @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
   deliveries  NotificationDelivery[]
 
-  @@index([userId, isRead])
   @@unique([sourceEventId, userId])
+  @@index([userId, isRead])
   @@index([userId, createdAt, id])
 }
 
 model NotificationEventInbox {
-  id          Int      @id @default(autoincrement())
+  id           Int                     @id @default(autoincrement())
   consumerName String
-  eventId     String   @db.Uuid
-  eventType   String
-  eventVersion Int     @default(1)
-  status      NotificationInboxStatus @default(PROCESSED)
-  errorCode   String?
-  receivedAt  DateTime @default(now()) @db.Timestamptz(3)
-  processedAt DateTime? @db.Timestamptz(3)
+  eventId      String                  @db.Uuid
+  eventType    String
+  eventVersion Int                     @default(1)
+  status       NotificationInboxStatus @default(PROCESSED)
+  errorCode    String?
+  receivedAt   DateTime                @default(now()) @db.Timestamptz(3)
+  processedAt  DateTime?               @db.Timestamptz(3)
 
   @@unique([consumerName, eventId])
   @@index([status, receivedAt])
 }
 
 model NotificationProducerEvent {
-  id                Int      @id @default(autoincrement())
-  eventId           String   @unique @default(uuid()) @db.Uuid
-  eventType         String
-  eventVersion      Int      @default(2)
-  audienceScope     NotificationAudienceScope
-  tenantIdSnapshot  Int?
-  payload           Json
-  status            NotificationProducerEventStatus @default(PENDING)
-  attemptCount      Int      @default(0)
-  generation        Int      @default(0)
-  nextAttemptAt     DateTime @default(now()) @db.Timestamptz(3)
-  leaseToken        String?  @db.Uuid
-  leaseUntil        DateTime? @db.Timestamptz(3)
-  deliveredAt       DateTime? @db.Timestamptz(3)
-  deadLetterAt      DateTime? @db.Timestamptz(3)
-  lastErrorCode     String?
-  createdAt         DateTime @default(now()) @db.Timestamptz(3)
+  id               Int                             @id @default(autoincrement())
+  eventId          String                          @unique @default(uuid()) @db.Uuid
+  eventType        String
+  eventVersion     Int                             @default(2)
+  audienceScope    NotificationAudienceScope
+  tenantIdSnapshot Int?
+  payload          Json
+  status           NotificationProducerEventStatus @default(PENDING)
+  attemptCount     Int                             @default(0)
+  generation       Int                             @default(0)
+  nextAttemptAt    DateTime                        @default(now()) @db.Timestamptz(3)
+  leaseToken       String?                         @db.Uuid
+  leaseUntil       DateTime?                       @db.Timestamptz(3)
+  deliveredAt      DateTime?                       @db.Timestamptz(3)
+  deadLetterAt     DateTime?                       @db.Timestamptz(3)
+  lastErrorCode    String?
+  createdAt        DateTime                        @default(now()) @db.Timestamptz(3)
 
   @@index([status, nextAttemptAt, createdAt])
 }
 
 model NotificationPreference {
-  id        Int      @id @default(autoincrement())
+  id        Int                 @id @default(autoincrement())
   userId    Int
   channel   NotificationChannel
   type      NotificationType
-  enabled   Boolean  @default(false)
-  consentAt DateTime? @db.Timestamptz(3)
-  updatedAt DateTime @updatedAt
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  enabled   Boolean             @default(false)
+  consentAt DateTime?           @db.Timestamptz(3)
+  updatedAt DateTime            @updatedAt
+  user      User                @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([userId, channel, type])
   @@index([userId, channel])
 }
 
 model NotificationDelivery {
-  id                Int      @id @default(autoincrement())
-  sourceEventId     String   @db.Uuid
-  userId             Int
-  notificationId     Int
-  channel             NotificationChannel
-  template            String
-  templateVersion     Int      @default(1)
-  status              NotificationDeliveryStatus @default(PENDING)
-  attemptCount        Int      @default(0)
-  generation          Int      @default(0)
-  nextAttemptAt       DateTime @default(now()) @db.Timestamptz(3)
-  leaseToken          String?  @db.Uuid
-  leaseUntil          DateTime? @db.Timestamptz(3)
-  deliveredAt         DateTime? @db.Timestamptz(3)
-  lastErrorCode       String?
-  createdAt           DateTime @default(now()) @db.Timestamptz(3)
-  updatedAt           DateTime @updatedAt
-  attempts            NotificationDeliveryAttempt[]
-  notification        Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  id              Int                           @id @default(autoincrement())
+  sourceEventId   String                        @db.Uuid
+  userId          Int
+  notificationId  Int
+  channel         NotificationChannel
+  template        String
+  templateVersion Int                           @default(1)
+  status          NotificationDeliveryStatus    @default(PENDING)
+  attemptCount    Int                           @default(0)
+  generation      Int                           @default(0)
+  nextAttemptAt   DateTime                      @default(now()) @db.Timestamptz(3)
+  leaseToken      String?                       @db.Uuid
+  leaseUntil      DateTime?                     @db.Timestamptz(3)
+  deliveredAt     DateTime?                     @db.Timestamptz(3)
+  lastErrorCode   String?
+  createdAt       DateTime                      @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime                      @updatedAt
+  attempts        NotificationDeliveryAttempt[]
+  notification    Notification                  @relation(fields: [notificationId], references: [id], onDelete: Cascade)
 
   @@unique([sourceEventId, userId, channel, templateVersion])
   @@index([status, nextAttemptAt])
 }
 
 model NotificationDeliveryAttempt {
-  id          Int      @id @default(autoincrement())
-  deliveryId  Int
-  generation  Int      @default(0)
-  attempt     Int
-  outcome     String
-  errorCode   String?
-  startedAt   DateTime @default(now()) @db.Timestamptz(3)
-  finishedAt  DateTime? @db.Timestamptz(3)
-  delivery    NotificationDelivery @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+  id         Int                  @id @default(autoincrement())
+  deliveryId Int
+  generation Int                  @default(0)
+  attempt    Int
+  outcome    String
+  errorCode  String?
+  startedAt  DateTime             @default(now()) @db.Timestamptz(3)
+  finishedAt DateTime?            @db.Timestamptz(3)
+  delivery   NotificationDelivery @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
 
   @@unique([deliveryId, generation, attempt])
   @@index([deliveryId, startedAt])
 }
 
 model NotificationRedriveAudit {
-  id          Int      @id @default(autoincrement())
-  targetType  String
-  targetId    String
-  generation  Int
-  actorRef    String
-  reasonCode  String
-  reasonText  String?
-  occurredAt  DateTime @default(now()) @db.Timestamptz(3)
+  id         Int      @id @default(autoincrement())
+  targetType String
+  targetId   String
+  generation Int
+  actorRef   String
+  reasonCode String
+  reasonText String?
+  occurredAt DateTime @default(now()) @db.Timestamptz(3)
 
   @@unique([targetType, targetId, generation])
   @@index([targetType, targetId, occurredAt])
@@ -704,13 +784,13 @@ model AppointmentOutboxEvent {
 }
 
 model OutboxAttempt {
-  id                 Int                   @id @default(autoincrement())
-  eventId            String                @db.Uuid
+  id                 Int                    @id @default(autoincrement())
+  eventId            String                 @db.Uuid
   deliveryGeneration Int
   attemptNumber      Int
-  startedAt          DateTime              @default(now()) @db.Timestamptz(3)
-  finishedAt         DateTime?             @db.Timestamptz(3)
-  outcome            OutboxAttemptOutcome  @default(STARTED)
+  startedAt          DateTime               @default(now()) @db.Timestamptz(3)
+  finishedAt         DateTime?              @db.Timestamptz(3)
+  outcome            OutboxAttemptOutcome   @default(STARTED)
   errorCode          String?
   event              AppointmentOutboxEvent @relation(fields: [eventId], references: [eventId], onDelete: Restrict)
 
@@ -719,8 +799,8 @@ model OutboxAttempt {
 }
 
 model OutboxRedriveAudit {
-  id            Int                  @id @default(autoincrement())
-  eventId       String               @db.Uuid
+  id            Int                    @id @default(autoincrement())
+  eventId       String                 @db.Uuid
   auditSequence Int
   action        OutboxRedriveAction
   redriveNumber Int?
@@ -728,7 +808,7 @@ model OutboxRedriveAudit {
   reasonCode    String
   reasonText    String?
   evidence      Json?
-  occurredAt    DateTime             @default(now()) @db.Timestamptz(3)
+  occurredAt    DateTime               @default(now()) @db.Timestamptz(3)
   event         AppointmentOutboxEvent @relation(fields: [eventId], references: [eventId], onDelete: Restrict)
 
   @@unique([eventId, auditSequence])
@@ -752,6 +832,31 @@ model CustomConfig {
   updatedAt            DateTime   @updatedAt
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model PersonalPreferences {
+  id            Int        @id @default(autoincrement())
+  userId        Int        @unique
+  language      Language   @default(ES)
+  theme         Theme      @default(LIGHT)
+  layout        LayoutType @default(SIDEBAR)
+  preferences   Json       @default("{}")
+  schemaVersion Int        @default(1)
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+  user          User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model PreferencesBackfillAudit {
+  id                       Int      @id @default(autoincrement())
+  userId                   Int      @unique
+  sourceCustomConfigId     Int
+  sourceNotificationsValue Boolean
+  sourcePreferences        Json?
+  sourceLanguage           String
+  sourceTheme              String
+  sourceLayout             String
+  migratedAt               DateTime @default(now()) @db.Timestamptz(3)
 }
 
 ////////////////////
@@ -844,6 +949,12 @@ enum AppointmentOutboxStatus {
   PENDING
   LEASED
   DELIVERED
+  DEAD
+}
+
+enum ReviewOutboxStatus {
+  PENDING
+  PROCESSED
   DEAD
 }
 
@@ -971,7 +1082,7 @@ model GuestRetention {
   createdAt     DateTime             @default(now())
   updatedAt     DateTime             @updatedAt
 
-  guest         GuestClient          @relation(fields: [guestId], references: [id], onDelete: Restrict)
+  guest GuestClient @relation(fields: [guestId], references: [id], onDelete: Restrict)
 
   @@index([status, nextAttemptAt])
 }
@@ -986,23 +1097,23 @@ model GuestRetentionHoldEvent {
   reasonText String?
   occurredAt DateTime                 @default(now()) @db.Timestamptz(3)
 
-  guest      GuestClient              @relation(fields: [guestId], references: [id], onDelete: Restrict)
+  guest GuestClient @relation(fields: [guestId], references: [id], onDelete: Restrict)
 
   @@index([guestId])
   @@index([holdId])
 }
 
 model GuestRetentionJobAudit {
-  id                   Int         @id @default(autoincrement())
+  id                   Int      @id @default(autoincrement())
   guestId              Int
   action               String
   actorRef             String
   reasonCode           String
   reasonText           String?
-  occurredAt           DateTime    @default(now()) @db.Timestamptz(3)
+  occurredAt           DateTime @default(now()) @db.Timestamptz(3)
   previousAttemptCount Int
 
-  guest                GuestClient @relation(fields: [guestId], references: [id], onDelete: Restrict)
+  guest GuestClient @relation(fields: [guestId], references: [id], onDelete: Restrict)
 
   @@index([guestId])
 }
@@ -1020,7 +1131,7 @@ model GuestIdempotencyRecord {
   createdAt             DateTime              @default(now())
   updatedAt             DateTime              @updatedAt
 
-  appointment           Appointment?          @relation(fields: [appointmentId], references: [id], onDelete: SetNull)
+  appointment Appointment? @relation(fields: [appointmentId], references: [id], onDelete: SetNull)
 
   @@unique([tenantId, operation, keyHash])
   @@index([expiresAt])
@@ -1041,25 +1152,25 @@ enum BookingHoldPayeeScope {
 }
 
 model BookingHold {
-  id                         String                @id @default(uuid())
-  professionalProfileId      Int
-  serviceId                  Int
-  civilDate                  String                // YYYY-MM-DD
-  appointmentDate            DateTime              @db.Timestamptz(3) // medianoche UTC
-  startMin                   Int
-  endMin                     Int
-  timeZone                   String
-  startsAt                   DateTime              @db.Timestamptz(3)
-  endsAt                     DateTime              @db.Timestamptz(3)
+  id                    String   @id @default(uuid())
+  professionalProfileId Int
+  serviceId             Int
+  civilDate             String // YYYY-MM-DD
+  appointmentDate       DateTime @db.Timestamptz(3) // medianoche UTC
+  startMin              Int
+  endMin                Int
+  timeZone              String
+  startsAt              DateTime @db.Timestamptz(3)
+  endsAt                DateTime @db.Timestamptz(3)
 
-  serviceNameSnapshot        String
-  serviceDescriptionSnapshot String
-  servicePriceSnapshot       Decimal               @db.Decimal(10, 2)
-  serviceCurrencySnapshot    String
-  serviceDurationMinSnapshot Int
+  serviceNameSnapshot          String
+  serviceDescriptionSnapshot   String
+  servicePriceSnapshot         Decimal @db.Decimal(10, 2)
+  serviceCurrencySnapshot      String
+  serviceDurationMinSnapshot   Int
   professionalNameSnapshot     String?
   professionalLastNameSnapshot String?
-  snapshotStatus             String                @default("VERIFIED")
+  snapshotStatus               String  @default("VERIFIED")
 
   payeeScope                 BookingHoldPayeeScope
   payeeId                    Int
@@ -1073,25 +1184,25 @@ model BookingHold {
   collectionEffectiveTo      DateTime?             @db.Timestamptz(3)
   collectionApprovedByActor  String?
 
-  clientUserId               Int?
-  guestName                  String?
-  guestEmail                 String?
-  guestPhone                 String?
-  guestAccessTokenHash       String?
-  idempotencyKey             String?
-  status                     BookingHoldStatus     @default(HELD)
-  heldExpiresAt              DateTime              @db.Timestamptz(3)
-  expiryPendingUntil         DateTime              @db.Timestamptz(3)
-  consumedAt                 DateTime?             @db.Timestamptz(3)
-  releasedAt                 DateTime?             @db.Timestamptz(3)
-  version                    Int                   @default(1)
-  createdAt                  DateTime              @default(now()) @db.Timestamptz(3)
-  updatedAt                  DateTime              @updatedAt @db.Timestamptz(3)
+  clientUserId         Int?
+  guestName            String?
+  guestEmail           String?
+  guestPhone           String?
+  guestAccessTokenHash String?
+  idempotencyKey       String?
+  status               BookingHoldStatus @default(HELD)
+  heldExpiresAt        DateTime          @db.Timestamptz(3)
+  expiryPendingUntil   DateTime          @db.Timestamptz(3)
+  consumedAt           DateTime?         @db.Timestamptz(3)
+  releasedAt           DateTime?         @db.Timestamptz(3)
+  version              Int               @default(1)
+  createdAt            DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime          @updatedAt @db.Timestamptz(3)
 
-  professional               ProfessionalProfile   @relation(fields: [professionalProfileId], references: [id], onDelete: Restrict)
-  service                    Service               @relation(fields: [serviceId], references: [id], onDelete: Restrict)
-  transitions                BookingHoldTransition[]
-  paymentIntent              PaymentIntent?
+  professional  ProfessionalProfile     @relation(fields: [professionalProfileId], references: [id], onDelete: Restrict)
+  service       Service                 @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  transitions   BookingHoldTransition[]
+  paymentIntent PaymentIntent?
 
   @@unique([tenantId, idempotencyKey])
   @@index([professionalProfileId, startsAt, endsAt])
@@ -1100,35 +1211,35 @@ model BookingHold {
 }
 
 model BookingHoldTransition {
-  id            Int                @id @default(autoincrement())
-  holdId        String
-  fromStatus    BookingHoldStatus?
-  toStatus      BookingHoldStatus
-  action        String             @default("TRANSITION")
-  actorType     String             @default("SYSTEM")
-  actorRef      String             @default("system")
-  commandId     String?
-  reasonCode    String?
-  occurredAt    DateTime           @default(now()) @db.Timestamptz(3)
+  id         Int                @id @default(autoincrement())
+  holdId     String
+  fromStatus BookingHoldStatus?
+  toStatus   BookingHoldStatus
+  action     String             @default("TRANSITION")
+  actorType  String             @default("SYSTEM")
+  actorRef   String             @default("system")
+  commandId  String?
+  reasonCode String?
+  occurredAt DateTime           @default(now()) @db.Timestamptz(3)
 
-  hold          BookingHold        @relation(fields: [holdId], references: [id], onDelete: Cascade)
+  hold BookingHold @relation(fields: [holdId], references: [id], onDelete: Cascade)
 
   @@index([holdId, occurredAt])
 }
 
 model PayeeConnection {
-  id                 String                @id @default(uuid())
-  payeeScope         BookingHoldPayeeScope
-  payeeId            Int
-  tenantId           Int?
-  provider           String
-  merchantId         String
-  secretVaultRef     String
-  status             String                @default("ACTIVE")
-  scopes             String[]              @default([])
-  environment        String                @default("TEST")
-  createdAt          DateTime              @default(now()) @db.Timestamptz(3)
-  updatedAt          DateTime              @updatedAt @db.Timestamptz(3)
+  id             String                @id @default(uuid())
+  payeeScope     BookingHoldPayeeScope
+  payeeId        Int
+  tenantId       Int?
+  provider       String
+  merchantId     String
+  secretVaultRef String
+  status         String                @default("ACTIVE")
+  scopes         String[]              @default([])
+  environment    String                @default("TEST")
+  createdAt      DateTime              @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime              @updatedAt @db.Timestamptz(3)
 
   collectionPolicies CollectionPolicy[]
 
@@ -1141,8 +1252,8 @@ model CollectionPolicy {
   serviceId             Int?
   affiliationId         Int?
   professionalProfileId Int?
-  precedence            String                // OFFERING | AFFILIATION_PROFESSIONAL | TENANT
-  policyType            String                // TENANT_COLLECTS | PROFESSIONAL_COLLECTS
+  precedence            String // OFFERING | AFFILIATION_PROFESSIONAL | TENANT
+  policyType            String // TENANT_COLLECTS | PROFESSIONAL_COLLECTS
   policyVersion         Int                   @default(1)
   payeeScope            BookingHoldPayeeScope
   payeeId               Int
@@ -1154,7 +1265,7 @@ model CollectionPolicy {
   createdAt             DateTime              @default(now()) @db.Timestamptz(3)
   updatedAt             DateTime              @updatedAt @db.Timestamptz(3)
 
-  payeeConnection       PayeeConnection       @relation(fields: [payeeConnectionId], references: [id], onDelete: Restrict)
+  payeeConnection PayeeConnection @relation(fields: [payeeConnectionId], references: [id], onDelete: Restrict)
 
   @@index([tenantId, isActive, effectiveFrom])
   @@index([serviceId, tenantId, isActive])
@@ -1176,54 +1287,54 @@ model PaymentIntent {
   collectionPolicyPrecedence String?
   collectionPolicyVersion    Int?
   collectionAccountId        String?
-  collectionEffectiveFrom   DateTime?              @db.Timestamptz(3)
-  collectionEffectiveTo     DateTime?              @db.Timestamptz(3)
-  collectionApprovedByActor String?
+  collectionEffectiveFrom    DateTime?             @db.Timestamptz(3)
+  collectionEffectiveTo      DateTime?             @db.Timestamptz(3)
+  collectionApprovedByActor  String?
   amount                     Decimal               @db.Decimal(10, 2)
   currency                   String
   eligibilityStatus          String                @default("OPEN")
-  expiresAt                  DateTime?              @db.Timestamptz(3)
+  expiresAt                  DateTime?             @db.Timestamptz(3)
   version                    Int                   @default(1)
   createdAt                  DateTime              @default(now()) @db.Timestamptz(3)
   updatedAt                  DateTime              @updatedAt @db.Timestamptz(3)
 
-  bookingHold       BookingHold?          @relation(fields: [bookingHoldId], references: [id], onDelete: SetNull)
-  attempts          PaymentAttempt[]
+  bookingHold          BookingHold?                    @relation(fields: [bookingHoldId], references: [id], onDelete: SetNull)
+  attempts             PaymentAttempt[]
   reconciliationAudits PaymentAttemptResolutionAudit[]
 }
 
 model PaymentAttempt {
-  id                   String        @id @default(uuid())
+  id                   String    @id @default(uuid())
   paymentIntentId      String
   provider             String
   providerPaymentId    String?
   providerPreferenceId String?
-  idempotencyKey       String?       @unique
+  idempotencyKey       String?   @unique
   requestFingerprint   String?
   externalReference    String?
   checkoutUrl          String?
   sanitizedErrorCode   String?
-  status               String        @default("CREATING")
-  approvedAt           DateTime?     @db.Timestamptz(3)
-  createdAt            DateTime      @default(now()) @db.Timestamptz(3)
-  updatedAt            DateTime      @updatedAt @db.Timestamptz(3)
+  status               String    @default("CREATING")
+  approvedAt           DateTime? @db.Timestamptz(3)
+  createdAt            DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime  @updatedAt @db.Timestamptz(3)
 
-  paymentIntent        PaymentIntent @relation(fields: [paymentIntentId], references: [id], onDelete: Cascade)
+  paymentIntent        PaymentIntent                   @relation(fields: [paymentIntentId], references: [id], onDelete: Cascade)
   reconciliationAudits PaymentAttemptResolutionAudit[]
 
-  @@index([paymentIntentId, createdAt])
   @@unique([provider, providerPaymentId])
   @@unique([externalReference])
+  @@index([paymentIntentId, createdAt])
 }
 
 model PaymentAttemptResolutionAudit {
-  id             Int           @id @default(autoincrement())
+  id               Int      @id @default(autoincrement())
   paymentAttemptId String
   paymentIntentId  String
-  actorUserId    Int
-  action         String
-  evidence       String
-  occurredAt     DateTime      @default(now()) @db.Timestamptz(3)
+  actorUserId      Int
+  action           String
+  evidence         String
+  occurredAt       DateTime @default(now()) @db.Timestamptz(3)
 
   paymentAttempt PaymentAttempt @relation(fields: [paymentAttemptId], references: [id], onDelete: Restrict)
   paymentIntent  PaymentIntent  @relation(fields: [paymentIntentId], references: [id], onDelete: Restrict)
@@ -1234,18 +1345,18 @@ model PaymentAttemptResolutionAudit {
 }
 
 model PaymentWebhookInbox {
-  id                 Int       @id @default(autoincrement())
-  provider           String
-  eventId            String
-  providerPaymentId  String
-  connectionId       String
-  requestId          String
-  action             String
-  payloadHash        String
-  status             String    @default("RECEIVED")
-  lastErrorCode      String?
-  receivedAt         DateTime  @default(now()) @db.Timestamptz(3)
-  processedAt        DateTime? @db.Timestamptz(3)
+  id                Int       @id @default(autoincrement())
+  provider          String
+  eventId           String
+  providerPaymentId String
+  connectionId      String
+  requestId         String
+  action            String
+  payloadHash       String
+  status            String    @default("RECEIVED")
+  lastErrorCode     String?
+  receivedAt        DateTime  @default(now()) @db.Timestamptz(3)
+  processedAt       DateTime? @db.Timestamptz(3)
 
   @@unique([provider, eventId])
   @@index([status, receivedAt])

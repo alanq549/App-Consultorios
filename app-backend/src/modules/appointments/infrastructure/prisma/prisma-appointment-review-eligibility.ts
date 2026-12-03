@@ -3,7 +3,6 @@ import type { AppointmentLifecycleStatus } from "../../domain/appointment-lifecy
 import type {
   AppointmentReviewEligibilityPort,
   AppointmentReviewTarget,
-  ProfessionalReviewPresentationItem,
 } from "../../application/ports/appointment-review-eligibility.port";
 
 /** Prisma implementation of the read contract exposed to Reviews. */
@@ -20,18 +19,22 @@ export class PrismaAppointmentReviewEligibility implements AppointmentReviewElig
       select: {
         id: true,
         status: true,
+        tenantIdSnapshot: true,
         professionalProfileId: true,
         professional: { select: { userId: true } },
+        clientProfile: { select: { userId: true } },
         review: { select: { appointmentId: true } },
       },
     });
-    if (!appointment) return null;
+    if (!appointment || !appointment.clientProfile) return null;
 
     return {
       appointmentId: appointment.id,
       status: appointment.status as AppointmentLifecycleStatus,
       professionalProfileId: appointment.professionalProfileId,
       professionalUserId: appointment.professional.userId,
+      clientUserId: appointment.clientProfile.userId,
+      tenantIdSnapshot: appointment.tenantIdSnapshot,
       hasReview: appointment.review !== null,
     };
   }
@@ -59,33 +62,4 @@ export class PrismaAppointmentReviewEligibility implements AppointmentReviewElig
     return appointments.map(({ id }) => id);
   }
 
-  async findProfessionalReviews(
-    professionalProfileId: number,
-  ): Promise<ProfessionalReviewPresentationItem[]> {
-    return prisma.review.findMany({
-      where: {
-        appointment: {
-          professionalProfileId,
-        },
-      },
-      select: {
-        id: true,
-        appointmentId: true,
-        rating: true,
-        comment: true,
-        createdAt: true,
-        updatedAt: true,
-        appointment: {
-          select: {
-            clientProfile: {
-              select: { name: true, lastName: true, avatar: true },
-            },
-          },
-        },
-      },
-      orderBy: {
-        createdAt: "desc",
-      },
-    });
-  }
 }

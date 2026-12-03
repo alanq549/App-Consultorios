@@ -105,9 +105,13 @@ class PrismaAppointmentOutboxDispatcher {
                 await this.publisher.publish(event);
                 if (leaseLost)
                     throw new Error("OUTBOX_LEASE_FENCED");
-                const delivered = await this.finishSuccess(event);
-                if (delivered)
+                const disposition = await this.finishSuccess(event);
+                if (disposition === "DELIVERED")
                     result.delivered += 1;
+                if (disposition === "QUARANTINED") {
+                    result.deadLettered += 1;
+                    this.alert("[Outbox] notification event quarantined", { eventId: event.eventId, aggregateId: event.aggregateId, errorCode: "NOTIFICATION_EVENT_QUARANTINED" });
+                }
             }
             catch (error) {
                 const disposition = await this.finishFailure(event, error);
@@ -204,18 +208,22 @@ class PrismaAppointmentOutboxDispatcher {
         WHERE e."id" = ready."id"
         RETURNING e.*
       `);
-            for (const row of rows) {
+            if (rows.length > 0) {
+                const attemptKeys = rows.map((row) => ({
+                    eventId: row.eventId,
+                    deliveryGeneration: row.deliveryGeneration,
+                }));
                 await tx.outboxAttempt.updateMany({
-                    where: { eventId: row.eventId, deliveryGeneration: row.deliveryGeneration, finishedAt: null },
+                    where: { OR: attemptKeys, finishedAt: null },
                     data: { outcome: "ABANDONED", finishedAt: now, errorCode: "LEASE_EXPIRED" },
                 });
-                await tx.outboxAttempt.create({
-                    data: {
+                await tx.outboxAttempt.createMany({
+                    data: rows.map((row) => ({
                         eventId: row.eventId,
                         deliveryGeneration: row.deliveryGeneration,
                         attemptNumber: row.attemptCount,
                         startedAt: now,
-                    },
+                    })),
                 });
             }
             return rows;
@@ -234,8 +242,23 @@ class PrismaAppointmentOutboxDispatcher {
         return this.client.$transaction(async (tx) => {
             const current = await tx.appointmentOutboxEvent.findUnique({ where: { id: event.id } });
             if (!ownsLease(current, event.leaseToken, now))
-                return false;
-            await this.notificationConsumer.consume(event, (0, prisma_transaction_context_1.createPrismaTransactionContext)(tx));
+                return "FENCED";
+            const disposition = await this.notificationConsumer.consume(event, (0, prisma_transaction_context_1.createPrismaTransactionContext)(tx));
+            if (disposition === "QUARANTINED") {
+                const attempt = await tx.outboxAttempt.updateMany({
+                    where: { eventId: event.eventId, deliveryGeneration: event.deliveryGeneration, attemptNumber: event.attemptCount, outcome: "STARTED" },
+                    data: { outcome: "FAILED", finishedAt: now, errorCode: "NOTIFICATION_EVENT_QUARANTINED" },
+                });
+                if (attempt.count !== 1)
+                    throw new Error("OUTBOX_ATTEMPT_FENCED");
+                const dead = await tx.appointmentOutboxEvent.updateMany({
+                    where: { id: event.id, status: "LEASED", leaseToken: event.leaseToken, leaseUntil: { gt: now } },
+                    data: { status: "DEAD", deadLetterAt: now, lastErrorCode: "NOTIFICATION_EVENT_QUARANTINED", leaseToken: null, leaseUntil: null },
+                });
+                if (dead.count !== 1)
+                    throw new Error("OUTBOX_LEASE_FENCED");
+                return "QUARANTINED";
+            }
             const attempt = await tx.outboxAttempt.updateMany({
                 where: {
                     eventId: event.eventId,
@@ -260,7 +283,7 @@ class PrismaAppointmentOutboxDispatcher {
             });
             if (updated.count !== 1)
                 throw new Error("OUTBOX_LEASE_FENCED");
-            return true;
+            return "DELIVERED";
         });
     }
     async finishFailure(event, error) {

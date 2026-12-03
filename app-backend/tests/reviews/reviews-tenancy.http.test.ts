@@ -22,6 +22,16 @@ import prisma from "@/shared/database/prisma";
 import app from "@/app";
 import { JwtAccessTokenService } from "@/modules/identity/infrastructure/jwt-access-token-service";
 import { NotificationProducerOutboxWorker } from "@/modules/notifications/infrastructure/prisma/notification-producer-outbox-worker";
+import { ProfileReviewRatingOutboxConsumer } from "@/modules/profiles/infrastructure/reviews/review-rating-outbox-consumer";
+import { assertIsolatedPostgresTestTarget } from "../support/postgres-test-database-guard";
+
+const testDatabaseUrl = process.env.TEST_DATABASE_URL_PSG;
+if (!testDatabaseUrl) throw new Error("Reviews integration requires TEST_DATABASE_URL_PSG.");
+const testDatabaseTarget = assertIsolatedPostgresTestTarget({
+  url: testDatabaseUrl,
+  expectedHost: process.env.TEST_DATABASE_HOST,
+  applicationHost: process.env.APP_DATABASE_HOST_FOR_TEST_GUARD,
+});
 
 const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
@@ -44,8 +54,10 @@ describe("Reseñas multi-tenant — listado público y lecturas por propiedad", 
   let serviceA: number;
 
   let clientOneProfile: number;
+  let clientOneUserId: number;
   let clientOneToken: string;
   let clientTwoToken: string;
+  let adminToken: string;
 
   let appointmentWithReview: number;
   let appointmentWithoutReview: number;
@@ -106,6 +118,7 @@ describe("Reseñas multi-tenant — listado público y lecturas por propiedad", 
       data: {
         clientProfileId,
         professionalProfileId: profileA,
+        tenantIdSnapshot: tenantA,
         serviceId: serviceA,
         date: new Date("2026-01-05T00:00:00.000Z"),
         startMin,
@@ -121,6 +134,11 @@ describe("Reseñas multi-tenant — listado público y lecturas por propiedad", 
   }
 
   beforeAll(async () => {
+    const database = await prisma.$queryRaw<Array<{ database: string }>>`SELECT current_database() AS database`;
+    if (database[0]?.database !== testDatabaseTarget.databaseName) {
+      throw new Error("Prisma is not connected to TEST_DATABASE_URL_PSG.");
+    }
+
     tenantA = (
       await prisma.tenant.create({
         data: { name: `Reseñas Tenant A ${suffix}`, slug: `resenas-a-${suffix}` },
@@ -195,6 +213,7 @@ describe("Reseñas multi-tenant — listado público y lecturas por propiedad", 
         select: { id: true },
       })
     ).id;
+    clientOneUserId = clientOne.id;
 
     clientOneToken = tokenService.sign({ id: clientOne.id, role: "CLIENT" });
 
@@ -215,6 +234,17 @@ describe("Reseñas multi-tenant — listado público y lecturas por propiedad", 
 
     clientTwoToken = tokenService.sign({ id: clientTwo.id, role: "CLIENT" });
 
+    const admin = await prisma.user.create({
+      data: {
+        email: `reviews-admin-${suffix}@test.invalid`,
+        password: "test-password-hash",
+        role: "ADMIN",
+      },
+      select: { id: true },
+    });
+    userIds.push(admin.id);
+    adminToken = tokenService.sign({ id: admin.id, role: "ADMIN" });
+
     appointmentWithReview = await createAppointment(clientOneProfile, 540);
     appointmentWithoutReview = await createAppointment(clientOneProfile, 600);
     // Cita dedicada a la creación exitosa, para no interferir con las pruebas negativas.
@@ -224,6 +254,9 @@ describe("Reseñas multi-tenant — listado público y lecturas por propiedad", 
     await prisma.review.create({
       data: {
         appointmentId: appointmentWithReview,
+        professionalProfileId: profileA,
+        tenantIdSnapshot: tenantA,
+        clientUserId: clientOneUserId,
         rating: 5,
         comment: "Excelente atención",
       },
@@ -232,6 +265,23 @@ describe("Reseñas multi-tenant — listado público y lecturas por propiedad", 
 
   afterAll(async () => {
     if (appointmentIds.length > 0) {
+      const reviews = await prisma.review.findMany({
+        where: { appointmentId: { in: appointmentIds } },
+        select: { id: true },
+      });
+      const reviewIds = reviews.map(({ id }) => id);
+      if (reviewIds.length > 0) {
+        const events = await prisma.reviewOutboxEvent.findMany({
+          where: { reviewId: { in: reviewIds } },
+          select: { eventId: true },
+        });
+        const eventIds = events.map(({ eventId }) => eventId);
+        if (eventIds.length > 0) {
+          await prisma.reviewOutboxRedriveAudit.deleteMany({ where: { eventId: { in: eventIds } } });
+        }
+        await prisma.reviewOutboxEvent.deleteMany({ where: { reviewId: { in: reviewIds } } });
+        await prisma.professionalReviewRatingProjection.deleteMany({ where: { reviewId: { in: reviewIds } } });
+      }
       await prisma.review.deleteMany({
         where: { appointmentId: { in: appointmentIds } },
       });
@@ -259,10 +309,9 @@ describe("Reseñas multi-tenant — listado público y lecturas por propiedad", 
       });
       await prisma.user.deleteMany({ where: { id: { in: userIds } } });
     }
-    await prisma.specialty.deleteMany({ where: { id: specialtyId } });
-    await prisma.tenant.deleteMany({
-      where: { id: { in: [tenantA, tenantB, inactiveTenant] } },
-    });
+    if (specialtyId) await prisma.specialty.deleteMany({ where: { id: specialtyId } });
+    const tenantIds = [tenantA, tenantB, inactiveTenant].filter(Number.isSafeInteger);
+    if (tenantIds.length > 0) await prisma.tenant.deleteMany({ where: { id: { in: tenantIds } } });
   });
 
   // -------------------- Listado público por profesional --------------------
@@ -277,23 +326,13 @@ describe("Reseñas multi-tenant — listado público y lecturas por propiedad", 
     expect(Array.isArray(response.body)).toBe(true);
     expect(response.body.length).toBeGreaterThan(0);
 
-    // Proyección pública: no se expone contacto ni identificadores internos del cliente.
-    const clientProfile = response.body[0].appointment.clientProfile;
-    expect(clientProfile.name).toBe("Cliente uno");
-    expect(clientProfile.phone).toBeUndefined();
-    expect(clientProfile.userId).toBeUndefined();
-
-    // Privacidad de la cita: no se exponen notas clínicas, montos ni campos internos de la cita.
-    const appointmentData = response.body[0].appointment;
-    expect(appointmentData.notes).toBeUndefined();
-    expect(appointmentData.price).toBeUndefined();
-    expect(appointmentData.date).toBeUndefined();
-    expect(appointmentData.status).toBeUndefined();
-    expect(appointmentData.startMin).toBeUndefined();
-    expect(appointmentData.endMin).toBeUndefined();
-    expect(appointmentData.serviceId).toBeUndefined();
-    expect(appointmentData.paymentStatus).toBeUndefined();
-    expect(appointmentData.clientProfileId).toBeUndefined();
+    // La vista pública incluye únicamente el rating, comentario y fecha publicados.
+    expect(Object.keys(response.body[0]).sort()).toEqual(
+      ["comment", "publishedAt", "rating"].sort(),
+    );
+    expect(response.body[0].rating).toBe(5);
+    expect(response.body[0].comment).toBe("Excelente atención");
+    expect(response.body[0].publishedAt).toBeDefined();
   });
 
   it("no expone las reseñas del profesional desde un tenant donde no está afiliado", async () => {
@@ -474,6 +513,7 @@ describe("Reseñas multi-tenant — listado público y lecturas por propiedad", 
 
     // Reviews publica un hecho durable; Notifications lo materializa desde su outbox.
     await new NotificationProducerOutboxWorker(prisma).processBatch();
+    await new ProfileReviewRatingOutboxConsumer(prisma).processBatch();
 
     // La reseña queda persistida pese a que la notificación se materializa después del commit.
     const persisted = await prisma.review.findUnique({
@@ -487,6 +527,15 @@ describe("Reseñas multi-tenant — listado público y lecturas por propiedad", 
     });
     expect(ratingAfter?.ratingCount).toBe((ratingBefore?.ratingCount ?? 0) + 1);
 
+    const ratingProjection = await prisma.professionalReviewRatingProjection.findUnique({
+      where: { reviewId: persisted!.id },
+    });
+    expect(ratingProjection).toMatchObject({
+      professionalProfileId: profileA,
+      lastAppliedVersion: 1,
+      effectiveRating: 4,
+    });
+
     // La notificación llega al usuario del profesional, no al id de su perfil.
     const notification = await prisma.notification.findFirst({
       where: {
@@ -496,4 +545,348 @@ describe("Reseñas multi-tenant — listado público y lecturas por propiedad", 
     });
     expect(notification).not.toBeNull();
   });
+
+  it("audita takedown, compensa el rating y no revive por evento de creación atrasado", async () => {
+    const appointmentId = await createAppointment(clientOneProfile, 840);
+    const created = await request(app).post("/api/reviews").set("Authorization", `Bearer ${clientOneToken}`)
+      .send({appointmentId, rating: 5, comment: "Contenido sujeto a moderación"});
+    expect(created.status).toBe(201);
+    const review = await prisma.review.findUniqueOrThrow({where: {appointmentId}});
+    const createdEvent = await prisma.reviewOutboxEvent.findFirstOrThrow({where: {reviewId: review.id, aggregateVersion: 1}});
+
+    const denied = await request(app).post(`/api/reviews/admin/${review.id}/moderate`).set("Authorization", `Bearer ${clientOneToken}`)
+      .send({action: "TAKEDOWN", reasonCode: "PRIVACY_REQUEST"});
+    expect(denied.status).toBe(403);
+    const correction = await request(app).post(`/api/reviews/admin/${review.id}/moderate`).set("Authorization", `Bearer ${adminToken}`)
+      .send({action: "CORRECT", reasonCode: "USER_CORRECTION", comment: null});
+    expect(correction.status).toBe(200);
+    expect(correction.body).toMatchObject({aggregateVersion: 2, comment: null});
+    const [auditSecurity] = await prisma.$queryRaw<Array<{rowSecurity:boolean;forceRowSecurity:boolean;appBypassRls:boolean;workerBypassRls:boolean;workerSuperuser:boolean;appIsWorker:boolean;appIsPurger:boolean;currentRoleIsPurger:boolean;appCanExecutePurge:boolean}>>`
+      SELECT c.relrowsecurity AS "rowSecurity", c.relforcerowsecurity AS "forceRowSecurity",
+        app.rolbypassrls AS "appBypassRls", worker.rolbypassrls AS "workerBypassRls",
+        worker.rolsuper AS "workerSuperuser", pg_has_role(session_user, worker.oid, 'MEMBER') AS "appIsWorker",
+        pg_has_role(session_user, purger.oid, 'MEMBER') AS "appIsPurger",
+        pg_has_role(current_user, purger.oid, 'MEMBER') AS "currentRoleIsPurger",
+        has_function_privilege(session_user, 'public.purge_expired_review_comment_digests()', 'EXECUTE') AS "appCanExecutePurge"
+      FROM pg_class c CROSS JOIN pg_roles app CROSS JOIN pg_roles worker CROSS JOIN pg_roles purger
+      WHERE c.relname = 'ReviewModerationAudit' AND app.rolname = session_user AND worker.rolname = 'reviews_audit_worker' AND purger.rolname = 'reviews_audit_purger'`;
+    expect(auditSecurity).toEqual({rowSecurity: true, forceRowSecurity: true, appBypassRls: false, workerBypassRls: false, workerSuperuser: false, appIsWorker: false, appIsPurger: false, currentRoleIsPurger: false, appCanExecutePurge: false});
+    // Moderation inserts the evidence, but the API database role cannot read it back.
+    const hiddenAuditRows = await prisma.reviewModerationAudit.findMany({where: {reviewId: review.id}});
+    expect(hiddenAuditRows).toHaveLength(0);
+
+    const takedown = await request(app).post(`/api/reviews/admin/${review.id}/moderate`).set("Authorization", `Bearer ${adminToken}`)
+      .send({action: "TAKEDOWN", reasonCode: "PRIVACY_REQUEST", reasonText: "Solicitud revisada"});
+    expect(takedown.status).toBe(200);
+    expect(takedown.body).toMatchObject({aggregateVersion: 3, publicationState: "TAKEN_DOWN"});
+
+    await prisma.reviewOutboxEvent.update({where: {id: createdEvent.id}, data: {status: "PENDING", processedAt: null, createdAt: new Date()}});
+    await new ProfileReviewRatingOutboxConsumer(prisma).processBatch();
+    const projection = await prisma.professionalReviewRatingProjection.findUniqueOrThrow({where: {reviewId: review.id}});
+    expect(projection).toMatchObject({lastAppliedVersion: 3, effectiveRating: null});
+
+    const publicList = await request(app).get(`/api/reviews/professional/${profileA}`).set("Authorization", `Bearer ${clientOneToken}`).set(TENANT_HEADER, String(tenantA));
+    expect(publicList.status).toBe(200);
+    expect(publicList.body.some((item: {comment: string}) => item.comment === "Contenido sujeto a moderación")).toBe(false);
+  });
+
+  it("conserva ambas reseñas en el agregado ante creaciones concurrentes", async () => {
+    const before = await prisma.professionalProfile.findUniqueOrThrow({
+      where: { id: profileA },
+      select: { ratingAvg: true, ratingCount: true },
+    });
+    const firstAppointment = await createAppointment(clientOneProfile, 720);
+    const secondAppointment = await createAppointment(clientOneProfile, 780);
+
+    const responses = await Promise.all([
+      request(app)
+        .post("/api/reviews")
+        .set("Authorization", `Bearer ${clientOneToken}`)
+        .send({ appointmentId: firstAppointment, rating: 1, comment: "Concurrencia 1" }),
+      request(app)
+        .post("/api/reviews")
+        .set("Authorization", `Bearer ${clientOneToken}`)
+        .send({ appointmentId: secondAppointment, rating: 5, comment: "Concurrencia 2" }),
+    ]);
+
+    expect(responses.map(({ status }) => status)).toEqual([201, 201]);
+
+    const concurrentReviews = await prisma.review.findMany({
+      where: { appointmentId: { in: [firstAppointment, secondAppointment] } },
+      select: { id: true },
+    });
+    const concurrentEvents = await prisma.reviewOutboxEvent.findMany({
+      where: { reviewId: { in: concurrentReviews.map(({ id }) => id) } },
+      select: { eventId: true },
+    });
+    expect(concurrentEvents).toHaveLength(2);
+    const projectionConsumerA = new ProfileReviewRatingOutboxConsumer(prisma);
+    const projectionConsumerB = new ProfileReviewRatingOutboxConsumer(prisma);
+    await Promise.all(concurrentEvents.map(({ eventId }, index) =>
+      (index === 0 ? projectionConsumerA : projectionConsumerB).processEvent(eventId),
+    ));
+
+    const after = await prisma.professionalProfile.findUniqueOrThrow({
+      where: { id: profileA },
+      select: { ratingAvg: true, ratingCount: true },
+    });
+    const expectedCount = before.ratingCount + 2;
+    const expectedAverage = (before.ratingAvg * before.ratingCount + 1 + 5) / expectedCount;
+
+    expect(after.ratingCount).toBe(expectedCount);
+    expect(after.ratingAvg).toBeCloseTo(expectedAverage, 8);
+
+    const review = await prisma.review.findUniqueOrThrow({ where: { appointmentId: firstAppointment } });
+    const projectionWorker = new ProfileReviewRatingOutboxConsumer(prisma);
+    const eventV3 = await prisma.reviewOutboxEvent.create({
+      data: {
+        reviewId: review.id,
+        aggregateVersion: 3,
+        eventType: "ReviewStateChanged",
+        professionalProfileId: profileA,
+        publicationState: "TAKEN_DOWN",
+        effectiveRating: null,
+      },
+    });
+    await prisma.reviewOutboxEvent.create({
+      data: {
+        reviewId: review.id,
+        aggregateVersion: 2,
+        eventType: "ReviewStateChanged",
+        professionalProfileId: profileA,
+        publicationState: "PUBLISHED",
+        effectiveRating: 5,
+      },
+    });
+
+    await projectionWorker.processEvent(eventV3.eventId);
+    await projectionWorker.processEvent((await prisma.reviewOutboxEvent.findFirstOrThrow({
+      where: {reviewId: review.id, aggregateVersion: 2}, select: {eventId: true},
+    })).eventId);
+    const afterOutOfOrder = await prisma.professionalProfile.findUniqueOrThrow({
+      where: { id: profileA },
+      select: { ratingAvg: true, ratingCount: true },
+    });
+    const hiddenProjection = await prisma.professionalReviewRatingProjection.findUniqueOrThrow({
+      where: { reviewId: review.id },
+    });
+    expect(hiddenProjection).toMatchObject({ lastAppliedVersion: 3, effectiveRating: null });
+    expect(afterOutOfOrder.ratingCount).toBe(after.ratingCount - 1);
+
+    // Simulate a retry after the consumer committed but before delivery acknowledgement.
+    await prisma.reviewOutboxEvent.update({
+      where: { id: eventV3.id },
+      data: { status: "PENDING", processedAt: null },
+    });
+    await projectionWorker.processEvent(eventV3.eventId);
+    const afterDuplicate = await prisma.professionalProfile.findUniqueOrThrow({
+      where: { id: profileA },
+      select: { ratingAvg: true, ratingCount: true },
+    });
+    expect(afterDuplicate).toEqual(afterOutOfOrder);
+  });
+
+  it("permite redrive auditado de eventos DEAD solo a administración", async () => {
+    const review = await prisma.review.findUniqueOrThrow({ where: { appointmentId: appointmentWithReview } });
+    const deadEvent = await prisma.reviewOutboxEvent.create({
+      data: {
+        reviewId: review.id,
+        aggregateVersion: 2,
+        eventType: "ReviewStateChanged",
+        professionalProfileId: profileA,
+        publicationState: "TAKEN_DOWN",
+        effectiveRating: null,
+        status: "DEAD",
+        attemptCount: 8,
+        deadLetterAt: new Date(),
+        lastErrorCode: "TEMPORARY_PROJECTION_FAILURE",
+      },
+    });
+
+    const list = await request(app)
+      .get("/api/reviews/admin/rating-outbox/dead")
+      .set("Authorization", `Bearer ${adminToken}`);
+    expect(list.status).toBe(200);
+    expect(list.body.some((item: { eventId: string }) => item.eventId === deadEvent.eventId)).toBe(true);
+
+    const denied = await request(app)
+      .post(`/api/reviews/admin/rating-outbox/${deadEvent.eventId}/redrive`)
+      .set("Authorization", `Bearer ${clientOneToken}`)
+      .send({ reasonCode: "RETRY_AFTER_FIX" });
+    expect(denied.status).toBe(403);
+
+    const redrive = await request(app)
+      .post(`/api/reviews/admin/rating-outbox/${deadEvent.eventId}/redrive`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ reasonCode: "RETRY_AFTER_FIX", reasonText: "Se corrigió la falla transitoria." });
+    expect(redrive.status).toBe(202);
+
+    const [event, audit] = await Promise.all([
+      prisma.reviewOutboxEvent.findUniqueOrThrow({ where: { id: deadEvent.id } }),
+      prisma.reviewOutboxRedriveAudit.findUniqueOrThrow({
+        where: { eventId_generation: { eventId: deadEvent.eventId, generation: 1 } },
+      }),
+    ]);
+    expect(event).toMatchObject({ status: "PENDING", redriveCount: 1, attemptCount: 0 });
+    expect(audit).toMatchObject({ actorRef: expect.stringMatching(/^admin:/), reasonCode: "RETRY_AFTER_FIX" });
+  });
+
+  it("drena un writer legacy antes del lock de Profile y fencea creaciones durante el reseed", async () => {
+    let signalLegacyInserted!: () => void;
+    let releaseLegacyWriter!: () => void;
+    const legacyInserted = new Promise<void>((resolve) => { signalLegacyInserted = resolve; });
+    const legacyGate = new Promise<void>((resolve) => { releaseLegacyWriter = resolve; });
+
+    const legacyWriter = prisma.$transaction(async (tx) => {
+      const review = await tx.review.create({
+        data: {
+          appointmentId: appointmentWithoutReview,
+          professionalProfileId: profileA,
+          tenantIdSnapshot: tenantA,
+          clientUserId: clientOneUserId,
+          rating: 2,
+          comment: "Writer previo al reseed",
+        },
+      });
+      signalLegacyInserted();
+      await legacyGate;
+
+      // The previous application version inserted Review before updating the profile aggregate.
+      const profile = await tx.professionalProfile.findUniqueOrThrow({
+        where: { id: profileA },
+        select: { ratingAvg: true, ratingCount: true },
+      });
+      const ratingCount = profile.ratingCount + 1;
+      await tx.professionalProfile.update({
+        where: { id: profileA },
+        data: {
+          ratingAvg: (profile.ratingAvg * profile.ratingCount + review.rating) / ratingCount,
+          ratingCount,
+        },
+      });
+      return review;
+    }, { timeout: 15_000 });
+    await legacyInserted;
+    const duringReseedAppointment = await createAppointment(clientOneProfile, 840);
+
+    let signalLocksAcquired!: () => void;
+    let signalMigrationStarted!: (pid: number) => void;
+    let releaseReseed!: () => void;
+    const locksAcquired = new Promise<void>((resolve) => { signalLocksAcquired = resolve; });
+    const migrationStarted = new Promise<number>((resolve) => { signalMigrationStarted = resolve; });
+    const reseedGate = new Promise<void>((resolve) => { releaseReseed = resolve; });
+
+    const reseed = prisma.$transaction(async (tx) => {
+      const [backend] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+      signalMigrationStarted(backend.pid);
+      await tx.$executeRaw`LOCK TABLE "Review" IN SHARE MODE`;
+      await tx.$executeRaw`LOCK TABLE "ProfessionalProfile" IN EXCLUSIVE MODE`;
+      signalLocksAcquired();
+      await reseedGate;
+
+      await tx.$executeRaw`
+        WITH review_totals AS (
+          SELECT "professionalProfileId", COUNT(*)::INTEGER AS "ratingCount",
+            AVG("rating")::DOUBLE PRECISION AS "ratingAvg"
+          FROM "Review"
+          WHERE "professionalProfileId" IS NOT NULL
+            AND "tenantIdSnapshot" IS NOT NULL
+            AND "rating" BETWEEN 1 AND 5
+          GROUP BY "professionalProfileId"
+        ), totals_by_profile AS (
+          SELECT pp."id", COALESCE(rt."ratingCount", 0) AS "ratingCount",
+            COALESCE(rt."ratingAvg", 0) AS "ratingAvg"
+          FROM "ProfessionalProfile" pp
+          LEFT JOIN review_totals rt ON rt."professionalProfileId" = pp."id"
+        )
+        UPDATE "ProfessionalProfile" pp
+        SET "ratingCount" = totals_by_profile."ratingCount",
+          "ratingAvg" = totals_by_profile."ratingAvg"
+        FROM totals_by_profile WHERE pp."id" = totals_by_profile."id"
+      `;
+      await tx.professionalReviewRatingProjection.deleteMany();
+      await tx.$executeRaw`
+        INSERT INTO "ProfessionalReviewRatingProjection"
+          ("reviewId", "professionalProfileId", "lastAppliedVersion", "effectiveRating", "updatedAt")
+        SELECT "id", "professionalProfileId", "aggregateVersion",
+          CASE WHEN "tenantIdSnapshot" IS NOT NULL AND "rating" BETWEEN 1 AND 5 THEN "rating" ELSE NULL END,
+          CURRENT_TIMESTAMP
+        FROM "Review" WHERE "professionalProfileId" IS NOT NULL
+      `;
+    }, { timeout: 15_000 });
+
+    const migrationPid = await migrationStarted;
+    let waitingForLegacyWriter = false;
+    for (let attempt = 0; attempt < 50 && !waitingForLegacyWriter; attempt += 1) {
+      const locks = await prisma.$queryRaw<Array<{ waiting: boolean }>>`
+        SELECT EXISTS (
+          SELECT 1 FROM pg_locks l
+          JOIN pg_class c ON c.oid = l.relation
+          JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE l.pid = ${migrationPid} AND n.nspname = 'public'
+            AND c.relname = 'Review' AND NOT l.granted
+        ) AS waiting
+      `;
+      waitingForLegacyWriter = locks[0]?.waiting ?? false;
+      if (!waitingForLegacyWriter) await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const profileLockState = await prisma.$queryRaw<Array<{ locked: boolean }>>`
+      SELECT EXISTS (
+        SELECT 1 FROM pg_locks l
+        JOIN pg_class c ON c.oid = l.relation
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE l.pid = ${migrationPid} AND n.nspname = 'public'
+          AND c.relname = 'ProfessionalProfile' AND l.mode = 'ExclusiveLock' AND l.granted
+      ) AS locked
+    `;
+
+    // Release the old writer even if the lock-order assertion fails, avoiding a hanging test.
+    releaseLegacyWriter();
+    const [legacyResult, locksResult] = await Promise.allSettled([legacyWriter, locksAcquired]);
+    expect(legacyResult.status).toBe("fulfilled");
+    expect(locksResult.status).toBe("fulfilled");
+    expect(waitingForLegacyWriter).toBe(true);
+    expect(profileLockState[0]?.locked).toBe(false);
+
+    let requestFinished = false;
+    const creation = request(app)
+      .post("/api/reviews")
+      .set("Authorization", `Bearer ${clientOneToken}`)
+      .send({ appointmentId: duringReseedAppointment, rating: 3, comment: "Durante el reseed" })
+      .then((response) => { requestFinished = true; return response; });
+
+    let blockedOnReview = false;
+    for (let attempt = 0; attempt < 50 && !blockedOnReview; attempt += 1) {
+      const locks = await prisma.$queryRaw<Array<{ blocked: boolean }>>`
+        SELECT EXISTS (
+          SELECT 1 FROM pg_locks l
+          JOIN pg_class c ON c.oid = l.relation
+          JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public' AND c.relname = 'Review' AND NOT l.granted
+        ) AS blocked
+      `;
+      blockedOnReview = locks[0]?.blocked ?? false;
+      if (!blockedOnReview) await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+
+    const finishedWhileLocked = requestFinished;
+    releaseReseed();
+    await reseed;
+    const response = await creation;
+    expect(blockedOnReview).toBe(true);
+    expect(finishedWhileLocked).toBe(false);
+    expect(response.status).toBe(201);
+
+    await new ProfileReviewRatingOutboxConsumer(prisma).processBatch();
+    const created = await prisma.review.findUniqueOrThrow({ where: { appointmentId: duringReseedAppointment } });
+    const projection = await prisma.professionalReviewRatingProjection.findUniqueOrThrow({
+      where: { reviewId: created.id },
+    });
+    expect(projection).toMatchObject({ lastAppliedVersion: 1, effectiveRating: 3 });
+    const legacyReview = await prisma.review.findUniqueOrThrow({ where: { appointmentId: appointmentWithoutReview } });
+    const legacyProjection = await prisma.professionalReviewRatingProjection.findUniqueOrThrow({
+      where: { reviewId: legacyReview.id },
+    });
+    expect(legacyProjection).toMatchObject({ lastAppliedVersion: 1, effectiveRating: 2 });
+  }, 60_000);
 });

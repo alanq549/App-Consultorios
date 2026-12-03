@@ -347,7 +347,7 @@ class PrismaProfessionalProfileRepository {
      * Si se pasa un `txClient` externo (ej. Catalog al revocar especialidades), opera sobre dicho contexto
      * sin abrir transacciones independientes.
      */
-    async executeTransition(profileId, targetStatus, specialtyChecker, txClient) {
+    async executeTransition(profileId, targetStatus, specialtyChecker, txClient, afterTransition) {
         const run = async (tx) => {
             // Row lock FOR UPDATE obligatorio: serializa transiciones concurrentes
             const rows = await tx.$queryRaw `
@@ -361,12 +361,15 @@ class PrismaProfessionalProfileRepository {
                 throw new profile_errors_1.ProfessionalProfileNotFoundError("Perfil profesional no encontrado");
             }
             if (profile.verificationStatus === targetStatus) {
-                return {
+                const unchanged = {
                     id: profile.id,
                     userId: profile.userId,
                     verificationStatus: profile.verificationStatus,
                     previousStatus: profile.verificationStatus,
                 };
+                if (afterTransition)
+                    await afterTransition(unchanged, (0, prisma_transaction_context_1.createPrismaTransactionContext)(tx));
+                return unchanged;
             }
             let approvedSpecialtiesCount = 0;
             if (targetStatus === "APPROVED") {
@@ -385,12 +388,15 @@ class PrismaProfessionalProfileRepository {
                     verificationStatus: true,
                 },
             });
-            return {
+            const result = {
                 id: updated.id,
                 userId: updated.userId,
                 verificationStatus: updated.verificationStatus,
                 previousStatus: profile.verificationStatus,
             };
+            if (afterTransition)
+                await afterTransition(result, (0, prisma_transaction_context_1.createPrismaTransactionContext)(tx));
+            return result;
         };
         if (txClient) {
             return run(txClient);

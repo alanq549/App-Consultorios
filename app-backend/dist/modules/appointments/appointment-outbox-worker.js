@@ -7,7 +7,7 @@ exports.processAppointmentOutboxBatch = processAppointmentOutboxBatch;
 const prisma_1 = __importDefault(require("../../src/shared/database/prisma"));
 const prisma_appointment_outbox_dispatcher_1 = require("./infrastructure/prisma/prisma-appointment-outbox-dispatcher");
 const redis_appointment_event_publisher_1 = require("./infrastructure/redis/redis-appointment-event-publisher");
-const prisma_outbox_notification_consumer_1 = require("./infrastructure/prisma/prisma-outbox-notification-consumer");
+const prisma_outbox_notification_consumer_1 = require("@/modules/notifications/infrastructure/appointments/prisma-outbox-notification-consumer");
 /** Processes an outbox batch. A Redis client is mandatory in production so publication cannot silently disappear. */
 async function processAppointmentOutboxBatch(batchSize = 50, client = prisma_1.default, redis, onlyEventId) {
     if (!redis)

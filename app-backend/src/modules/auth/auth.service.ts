@@ -12,12 +12,14 @@ import { AppError } from "@/shared/errors/AppError";
 import type { NotificationEventPublisherPort } from "@/modules/notifications/application/ports/notification-event-publisher.port";
 import type { CatalogTaxonomyContract } from "@/modules/catalog";
 import { createPrismaTransactionContext } from "@/shared/database/prisma-transaction-context";
+import type { PreferencesProvisioningPort } from "@/modules/preferences/preferences-provisioning.port";
 
 type RegisterInput = z.infer<typeof RegisterDTO>;
 
 export interface AuthServiceDependencies {
   catalogTaxonomy: CatalogTaxonomyContract;
   notifications: NotificationEventPublisherPort;
+  preferences: PreferencesProvisioningPort;
 }
 
 export class AuthService {
@@ -102,7 +104,7 @@ export class AuthService {
           });
         }
 
-        await tx.customConfig.create({ data: { userId: user.id } });
+        await AuthService.dependencies!.preferences.provision(user.id, createPrismaTransactionContext(tx));
 
         const token = crypto.randomBytes(32).toString("hex");
         const tokenHash = crypto

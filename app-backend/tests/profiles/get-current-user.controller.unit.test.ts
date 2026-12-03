@@ -3,7 +3,7 @@
 
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import prisma from "@/shared/database/prisma";
-import { ConfigService } from "@/modules/config/config.service";
+import { PreferencesService } from "@/modules/preferences/preferences.service";
 import { UsersController } from "@/modules/users/users.controller";
 import { AppError } from "@/shared/errors/AppError";
 
@@ -24,9 +24,9 @@ vi.mock("@/shared/database/prisma", () => ({
   },
 }));
 
-vi.mock("@/modules/config/config.service", () => ({
-  ConfigService: {
-    getByUser: vi.fn(),
+vi.mock("@/modules/preferences/preferences.service", () => ({
+  PreferencesService: {
+    get: vi.fn(),
   },
 }));
 
@@ -67,14 +67,14 @@ describe("UsersController.me — Unit & Controller Integration (Misión 1 - Fase
       _count: { appointments: 5 },
     } as any);
 
-    vi.mocked(ConfigService.getByUser).mockResolvedValueOnce({
+    vi.mocked(PreferencesService.get).mockResolvedValueOnce({
       id: 100,
       userId: 10,
       language: "es",
       theme: "dark",
       layout: "default",
       preferences: {},
-      notificationsEnabled: true,
+      schemaVersion: 1,
     } as any);
 
     await UsersController.me(req, res, next);
@@ -98,7 +98,7 @@ describe("UsersController.me — Unit & Controller Integration (Misión 1 - Fase
         theme: "dark",
         layout: "default",
         preferences: {},
-        notificationsEnabled: true,
+        schemaVersion: 1,
       },
     });
 
@@ -136,7 +136,7 @@ describe("UsersController.me — Unit & Controller Integration (Misión 1 - Fase
       certificates: [],
     } as any);
 
-    vi.mocked(ConfigService.getByUser).mockResolvedValueOnce({
+    vi.mocked(PreferencesService.get).mockResolvedValueOnce({
       theme: "light",
       language: "es",
     } as any);
@@ -174,7 +174,7 @@ describe("UsersController.me — Unit & Controller Integration (Misión 1 - Fase
       updatedAt: now,
     } as any);
 
-    vi.mocked(ConfigService.getByUser).mockResolvedValueOnce({
+    vi.mocked(PreferencesService.get).mockResolvedValueOnce({
       theme: "system",
       language: "es",
     } as any);
@@ -217,7 +217,7 @@ describe("UsersController.me — Unit & Controller Integration (Misión 1 - Fase
       role: "CLIENT",
     } as any);
 
-    vi.mocked(ConfigService.getByUser).mockResolvedValueOnce({} as any);
+    vi.mocked(PreferencesService.get).mockResolvedValueOnce({} as any);
     vi.mocked(prisma.clientProfile.findUnique).mockResolvedValueOnce(null);
 
     await UsersController.me(req, res, next);

@@ -12,20 +12,23 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.appointmentsContainer = exports.scheduleRouter = exports.schedulingContainer = exports.professionalProfileRouter = exports.adminRouter = exports.catalogTaxonomyService = exports.serviceOfferRouter = exports.specialtyRouter = exports.serviceOfferController = exports.professionalSpecialtyRouter = exports.professionalSpecialtyController = exports.specialtyController = exports.catalogContainer = void 0;
+exports.paymentRouter = exports.paymentsContainer = exports.appointmentsContainer = exports.scheduleRouter = exports.schedulingContainer = exports.professionalProfileRouter = exports.adminRouter = exports.catalogTaxonomyService = exports.serviceOfferRouter = exports.specialtyRouter = exports.serviceOfferController = exports.professionalSpecialtyRouter = exports.professionalSpecialtyController = exports.specialtyController = exports.catalogContainer = void 0;
 const profiles_1 = require("./src/modules/profiles");
 const catalog_wiring_1 = require("./src/modules/catalog/catalog.wiring");
 const specialty_routes_1 = require("./src/modules/catalog/http/specialty.routes");
 const catalog_taxonomy_service_1 = require("./src/modules/catalog/infrastructure/catalog-taxonomy.service");
 const prisma_offer_appointment_policy_1 = require("@/modules/catalog/infrastructure/prisma/prisma-offer-appointment-policy");
-const notifications_service_1 = require("./src/modules/notifications/notifications.service");
+const prisma_notification_event_publisher_1 = require("@/modules/notifications/infrastructure/prisma/prisma-notification-event-publisher");
+const notification_event_publisher_adapter_1 = require("@/modules/catalog/infrastructure/adapters/notification-event-publisher.adapter");
 const reviews_service_1 = require("./src/modules/reviews/reviews.service");
+const preferences_provisioning_adapter_1 = require("@/modules/preferences/infrastructure/preferences-provisioning.adapter");
 const admin_routes_1 = require("./src/modules/admin/admin.routes");
 const professionalprofile_routes_1 = require("./src/modules/users/professionalprofile/professionalprofile.routes");
 const auth_service_1 = require("./src/modules/auth/auth.service");
 const ioredis_1 = __importDefault(require("ioredis"));
 const appointments_wiring_1 = require("@/modules/appointments/appointments.wiring");
 const scheduling_wiring_1 = require("@/modules/scheduling/scheduling.wiring");
+const payments_wiring_1 = require("@/modules/payments/payments.wiring");
 const payload_hasher_1 = require("@/modules/appointments/application/use-cases/idempotency/payload-hasher");
 // Valida claves y versión activa al cargar el composition root, antes de aceptar reservas.
 (0, payload_hasher_1.validateHmacConfiguration)();
@@ -51,20 +54,8 @@ const professionalProfileAdapter = {
     },
 };
 // Adaptador: CatalogNotificationPort -> NotificationsService
-const catalogNotificationsAdapter = {
-    async notifySpecialtyRequested(professionalId) {
-        await notifications_service_1.NotificationService.notifySpecialtyRequested(professionalId);
-    },
-    async notifySpecialtyApproved(professionalId) {
-        await notifications_service_1.NotificationService.notifySpecialtyApproved(professionalId);
-    },
-    async notifySpecialtyRejected(professionalId) {
-        await notifications_service_1.NotificationService.notifySpecialtyRejected(professionalId);
-    },
-    async notifyProfileSuspended(professionalId) {
-        await notifications_service_1.NotificationService.notifyProfileSuspended(professionalId);
-    },
-};
+const notificationPublisher = new prisma_notification_event_publisher_1.PrismaNotificationEventPublisher();
+const catalogNotificationsAdapter = new notification_event_publisher_adapter_1.NotificationsServiceAdapter(notificationPublisher);
 // ── 2. Ensamblado del Bounded Context Catalog ────────────────────────────────
 // Adaptador: OfferWriteContextPort -> Profiles (contexto D4: perfil, membresía y afiliación).
 const offerWriteContextAdapter = {
@@ -92,6 +83,7 @@ exports.catalogTaxonomyService = new catalog_taxonomy_service_1.CatalogTaxonomyS
 // ── 3. Ensamblado de routers de módulos consumidores de Catalog ───────────────
 exports.adminRouter = (0, admin_routes_1.createAdminRouter)({
     professionalSpecialtyController: exports.professionalSpecialtyController,
+    notificationPublisher,
 });
 exports.professionalProfileRouter = (0, professionalprofile_routes_1.createProfessionalProfileRouter)({
     professionalSpecialtyController: exports.professionalSpecialtyController,
@@ -107,7 +99,7 @@ exports.schedulingContainer = (0, scheduling_wiring_1.createSchedulingCompositio
 /** Router canónico de horarios y agenda pública para app.ts (montado en /api/schedules). */
 exports.scheduleRouter = exports.schedulingContainer.scheduleRouter;
 // ── 5. Inyección de dependencias desde Composition Root hacia módulos de negocio
-auth_service_1.AuthService.injectDependencies({ catalogTaxonomy: exports.catalogTaxonomyService });
+auth_service_1.AuthService.injectDependencies({ catalogTaxonomy: exports.catalogTaxonomyService, notifications: notificationPublisher, preferences: new preferences_provisioning_adapter_1.PreferencesProvisioningAdapter() });
 // Appointments consume el contrato `CatalogReader` de Catalog (Misión 5): lectura reservable
 // tipada y tenant-aware, sin importar el repositorio Prisma ni las tablas del catálogo. La
 // proyección de disponibilidad la provee el contexto Scheduling.
@@ -148,3 +140,9 @@ exports.appointmentsContainer = (0, appointments_wiring_1.createAppointmentsComp
 // Reviews consulta elegibilidad/participación mediante el contrato de Appointments;
 // la implementación Prisma permanece dentro del adaptador de infraestructura de ese contexto.
 reviews_service_1.ReviewsService.injectAppointmentEligibility(exports.appointmentsContainer.appointmentReviewEligibility);
+reviews_service_1.ReviewsService.injectNotificationPublisher(notificationPublisher);
+// ── 6. Ensamblado del Bounded Context Payments ────────────────────────────────
+exports.paymentsContainer = (0, payments_wiring_1.createPaymentsCompositionRoot)({
+    catalogReader: exports.catalogContainer.catalogReader,
+});
+exports.paymentRouter = exports.paymentsContainer.paymentsRouter;
