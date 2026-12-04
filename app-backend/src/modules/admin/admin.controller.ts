@@ -12,6 +12,7 @@ import {
   InvalidProfileStatusTransitionError,
   ProfileMissingSpecialtyError,
 } from "@/modules/profiles/domain/profile-errors";
+import { safeOperationalErrorCode } from "@/shared/observability/safe-operational-error-code";
 
 const professionalProfileRepo = new PrismaProfessionalProfileRepository();
 const specialtyChecker = new PrismaCatalogSpecialtyChecker();
@@ -83,7 +84,7 @@ export class AdminController {
       }
       return res.status(500).json({
         message: "Error al revisar perfil",
-        error: error instanceof Error ? error.message : error,
+        error: safeOperationalErrorCode(error, "UNKNOWN_PROFILE_REVIEW_ERROR"),
       });
     }
   }
@@ -95,7 +96,7 @@ export class AdminController {
     } catch (error) {
       return res.status(500).json({
         message: "Error al obtener perfiles pendientes",
-        error: error instanceof Error ? error.message : error,
+        error: safeOperationalErrorCode(error, "UNKNOWN_PROFILE_READ_ERROR"),
       });
     }
   }
@@ -107,7 +108,7 @@ export class AdminController {
     } catch (error) {
       return res.status(500).json({
         message: "Error al obtener perfiles",
-        error: error instanceof Error ? error.message : error,
+        error: safeOperationalErrorCode(error, "UNKNOWN_PROFILE_READ_ERROR"),
       });
     }
   }
@@ -148,7 +149,7 @@ export class AdminController {
       }
       return res.status(500).json({
         message: "Error al actualizar estado del perfil",
-        error: error instanceof Error ? error.message : error,
+        error: safeOperationalErrorCode(error, "UNKNOWN_PROFILE_STATUS_ERROR"),
       });
     }
   }

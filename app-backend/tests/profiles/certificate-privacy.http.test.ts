@@ -11,11 +11,13 @@ import { JwtAccessTokenService } from "@/modules/identity/infrastructure/jwt-acc
 
 vi.mock("@/shared/database/prisma", () => ({
   default: {
+    $transaction: vi.fn(),
     certificate: {
       findUnique: vi.fn(),
       create: vi.fn(),
       delete: vi.fn(),
     },
+    certificateFileCleanupEvent: { create: vi.fn() },
     professionalProfile: {
       findUnique: vi.fn(),
     },
@@ -37,6 +39,7 @@ describe("Certificados — Privacidad, Ownership y Entrega Autenticada (Misión 
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(prisma.$transaction).mockImplementation(async (callback: any) => callback(prisma as any));
   });
 
   afterAll(() => {
@@ -296,9 +299,7 @@ describe("Certificados — Privacidad, Ownership y Entrega Autenticada (Misión 
     );
   });
 
-  it("DELETE /api/professionals/certificates/:id registra fallo observable si fs.promises.unlink arroja un error", async () => {
-    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-
+  it("DELETE /api/professionals/certificates/:id registra cleanup durable en la transacción de borrado", async () => {
     vi.mocked(prisma.professionalProfile.findUnique).mockResolvedValueOnce({
       id: 10,
       userId: 42,
@@ -314,26 +315,20 @@ describe("Certificados — Privacidad, Ownership y Entrega Autenticada (Misión 
       id: 7,
     } as any);
 
-    vi.spyOn(fs, "existsSync").mockReturnValueOnce(true);
-    vi.spyOn(fs.promises, "unlink").mockRejectedValueOnce(
-      new Error("EPERM: operation not permitted, unlink")
-    );
-
     const response = await request(app)
       .delete("/api/professionals/certificates/7")
       .set("Authorization", `Bearer ${ownerToken}`);
 
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ message: "Certificado eliminado" });
-    expect(consoleErrorSpy).toHaveBeenCalledWith(
-      "Fallo observable al eliminar físicamente archivo de certificado en disco:",
-      expect.objectContaining({
+    expect(prisma.certificateFileCleanupEvent.create).toHaveBeenCalledWith({
+      data: {
         certificateId: 7,
-        fileUrl: "/certificates/locked-file.pdf",
-      })
-    );
-
-    consoleErrorSpy.mockRestore();
+        fileReference: "/certificates/locked-file.pdf",
+        requestedByUserId: 42,
+      },
+    });
+    expect(prisma.certificate.delete).toHaveBeenCalledWith({ where: { id: 7 } });
   });
 
   it("POST /api/professionals/certificates registra fallo observable si fs.promises.unlink falla al limpiar temporal tras validación inválida", async () => {
@@ -369,18 +364,13 @@ describe("Certificados — Privacidad, Ownership y Entrega Autenticada (Misión 
     });
 
     expect(consoleErrorSpy).toHaveBeenCalledWith(
-      "Fallo observable al limpiar archivo de certificado tras error de validación de contenido:",
-      expect.objectContaining({
-        path: expect.stringMatching(/certificates[\\/].+\.pdf$/),
-        error: expect.any(Error),
-      })
+      "[Profiles] temporary certificate cleanup failed",
+      { code: "UNKNOWN_CERTIFICATE_CLEANUP_ERROR" },
     );
 
-    const loggedCall = consoleErrorSpy.mock.calls.find((call) =>
-      call[0] === "Fallo observable al limpiar archivo de certificado tras error de validación de contenido:"
-    );
-    if (loggedCall && loggedCall[1]?.path && fs.existsSync(loggedCall[1].path)) {
-      fs.unlinkSync(loggedCall[1].path);
+    const temporaryFilePath = unlinkSpy.mock.calls[0]?.[0];
+    if (typeof temporaryFilePath === "string" && fs.existsSync(temporaryFilePath)) {
+      fs.unlinkSync(temporaryFilePath);
     }
 
     consoleErrorSpy.mockRestore();

@@ -1,7 +1,5 @@
 // src/modules/users/professionalprofile/professionalprofile.service.ts
 import prisma from "@/shared/database/prisma";
-import path from "node:path";
-import fs from "node:fs";
 import {
   UpdateProfessionalProfileDTO,
   CreateCertificateDTO,
@@ -157,57 +155,27 @@ export class ProfessionalProfileService {
 
   // Eliminar certificados :
   static async deleteCertificate(userId: number, certificateId: number) {
-    const profile = await prisma.professionalProfile.findUnique({
-      where: { userId },
-    });
+    await prisma.$transaction(async (tx) => {
+      const profile = await tx.professionalProfile.findUnique({ where: { userId } });
+      if (!profile) throw new ProfessionalProfileNotFoundError("Profile no existe");
 
-    if (!profile) {
-      throw new ProfessionalProfileNotFoundError("Profile no existe");
-    }
-
-    const certificate = await prisma.certificate.findUnique({
-      where: { id: certificateId },
-    });
-
-    if (!certificate) {
-      throw new CertificateNotFoundError("Certificado no encontrado");
-    }
-
-    if (certificate.profileId !== profile.id) {
-      throw new UnauthorizedProfileAccessError(
-        "No autorizado para eliminar este certificado"
-      );
-    }
-
-    await prisma.certificate.delete({
-      where: { id: certificateId },
-    });
-
-    // Limpieza física del archivo en disco con reporte observable
-    if (certificate.fileUrl) {
-      const fileName = path.basename(certificate.fileUrl);
-      const filePath = path.join(
-        process.cwd(),
-        "public",
-        "certificates",
-        fileName
-      );
-      if (fs.existsSync(filePath)) {
-        try {
-          await fs.promises.unlink(filePath);
-        } catch (unlinkErr) {
-          console.error(
-            "Fallo observable al eliminar físicamente archivo de certificado en disco:",
-            {
-              certificateId,
-              fileUrl: certificate.fileUrl,
-              filePath,
-              error: unlinkErr,
-            }
-          );
-        }
+      const certificate = await tx.certificate.findUnique({ where: { id: certificateId } });
+      if (!certificate) throw new CertificateNotFoundError("Certificado no encontrado");
+      if (certificate.profileId !== profile.id) {
+        throw new UnauthorizedProfileAccessError("No autorizado para eliminar este certificado");
       }
-    }
+
+      if (certificate.fileUrl) {
+        await tx.certificateFileCleanupEvent.create({
+          data: {
+            certificateId,
+            fileReference: certificate.fileUrl,
+            requestedByUserId: userId,
+          },
+        });
+      }
+      await tx.certificate.delete({ where: { id: certificateId } });
+    });
 
     return { message: "Certificado eliminado" };
   }

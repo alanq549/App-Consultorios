@@ -7,6 +7,7 @@ const professional_seed_1 = require("./professional.seed");
 const schedule_seed_1 = require("./schedule.seed");
 const specialty_seed_1 = require("./specialty.seed");
 const payments_sandbox_seed_1 = require("./payments-sandbox.seed");
+const safe_operational_error_code_1 = require("@/shared/observability/safe-operational-error-code");
 // import { seedRoles } from './roles.seed';
 // import { seedUsers } from './users.seed';
 const runSeeds = async () => {
@@ -22,7 +23,9 @@ const runSeeds = async () => {
         }
     }
     catch (err) {
-        console.error("❌ Error crítico ejecutando seeds:", err);
+        console.error("[Seed] execution failed", {
+            code: (0, safe_operational_error_code_1.safeOperationalErrorCode)(err, "UNKNOWN_SEED_ERROR"),
+        });
         throw err; // Propagar para detener el arranque del servidor
     }
     console.log("✅ Seeds completados");

@@ -9,6 +9,8 @@ import { ConsumeBookingHoldUseCase } from "./application/use-cases/consume-booki
 import { PrismaBookingHoldAppointmentCreator } from "./infrastructure/prisma/prisma-booking-hold-appointment-creator";
 import { PrismaGuestRetentionRegistrar } from "./infrastructure/prisma/prisma-guest-retention-registrar";
 import { MercadoPagoPaymentProviderAdapter } from "./infrastructure/providers/mercado-pago-payment-provider.adapter";
+import { safeOperationalErrorCode } from "@/shared/observability/safe-operational-error-code";
+import { backgroundWorkersEnabled } from "@/shared/observability/background-workers-enabled";
 import { extractPrismaClientFromContext } from "@/shared/database/prisma-transaction-context";
 import type { PaymentProviderPort } from "./application/ports/payment-provider.port";
 import type { PaymentAttemptStatus } from "./domain/payment-types";
@@ -216,10 +218,9 @@ export async function processBookingHoldExpirationsBatch(
         movedToGrace++;
       }
     } catch (err) {
-      console.error(
-        `[BookingHold Worker] Error procesando expiración de hold #${candidate.id}:`,
-        err,
-      );
+      console.error("[BookingHold Worker] hold expiration failed", {
+        code: safeOperationalErrorCode(err, "UNKNOWN_HOLD_EXPIRATION_ERROR"),
+      });
     }
   }
 
@@ -253,7 +254,9 @@ export async function runBookingHoldExpirationJob(
     }
     return result;
   } catch (err) {
-    console.error("[BookingHold Worker] Error fatal en ejecución del cron:", err);
+    console.error("[BookingHold Worker] scheduled batch failed", {
+      code: safeOperationalErrorCode(err, "UNKNOWN_HOLD_EXPIRATION_ERROR"),
+    });
     return null;
   } finally {
     isCronRunning = false;
@@ -266,7 +269,8 @@ export async function runBookingHoldExpirationJob(
 export function startBookingHoldCron(
   client: PrismaClient = prisma,
   providerPort: PaymentProviderPort = new MercadoPagoPaymentProviderAdapter(),
-): ScheduledTask {
+): ScheduledTask | null {
+  if (!backgroundWorkersEnabled()) return null;
   if (cronTask) return cronTask;
 
   cronTask = cron.schedule("* * * * *", async () => {

@@ -20,6 +20,7 @@
 import { readFileSync } from "node:fs";
 import { PrismaClient } from "@prisma/client";
 import prisma from "@/shared/database/prisma";
+import { safeOperationalErrorCode } from "@/shared/observability/safe-operational-error-code";
 import {
   classifyOfferAffiliationMapping,
   summarizeOfferAffiliationInventory,
@@ -276,7 +277,9 @@ async function main(): Promise<void> {
 if (require.main === module) {
   main()
     .catch((error) => {
-      console.error("[offer-affiliation-backfill] Falló:", error);
+      console.error("[offer-affiliation-backfill] failed", {
+        code: safeOperationalErrorCode(error, "UNKNOWN_OFFER_BACKFILL_ERROR"),
+      });
       process.exitCode = 1;
     })
     .finally(() => {

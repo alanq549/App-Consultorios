@@ -8,6 +8,7 @@ const prisma_transaction_context_1 = require("../../../../src/shared/database/pr
 const appointment_datetime_1 = require("@/shared/time/appointment-datetime");
 const prisma_appointment_lifecycle_processor_1 = require("./prisma-appointment-lifecycle-processor");
 const prisma_appointment_outbox_1 = require("./prisma-appointment-outbox");
+const appointment_transaction_policy_1 = require("./appointment-transaction-policy");
 const appointmentInclude = {
     service: true,
     professional: {
@@ -21,7 +22,7 @@ const appointmentInclude = {
 };
 /** PostgreSQL adapter for authenticated lifecycle commands and their transactional outbox events. */
 class PrismaAppointmentLifecycleCommands {
-    constructor(runner = new prisma_transaction_context_1.PrismaTransactionRunner(), outbox = new prisma_appointment_outbox_1.PrismaAppointmentOutbox()) {
+    constructor(runner = new prisma_transaction_context_1.PrismaTransactionRunner(undefined, appointment_transaction_policy_1.APPOINTMENT_TRANSACTION_TIMEOUT_MS), outbox = new prisma_appointment_outbox_1.PrismaAppointmentOutbox()) {
         this.runner = runner;
         this.outbox = outbox;
     }

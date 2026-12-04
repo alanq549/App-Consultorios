@@ -6,6 +6,7 @@ import crypto from "crypto";
 import type { UserAccountRepository } from "@/modules/identity/application/ports/user-account-repository";
 import type { PasswordResetRepository } from "@/modules/identity/application/ports/password-reset-repository";
 import type { PasswordResetMailer } from "@/modules/identity/application/ports/password-reset-mailer";
+import { safeOperationalErrorCode } from "@/shared/observability/safe-operational-error-code";
 
 export class ForgotPasswordUseCase {
   constructor(
@@ -60,7 +61,9 @@ export class ForgotPasswordUseCase {
     try {
       await this.passwordResetMailer.sendResetPasswordEmail(user.email, resetUrl);
     } catch (error) {
-      console.error("[Identity] Error enviando email de recuperación:", error);
+      console.error("[Identity] password reset email delivery failed", {
+        code: safeOperationalErrorCode(error, "UNKNOWN_EMAIL_DELIVERY_ERROR"),
+      });
     }
   }
 }

@@ -21,7 +21,10 @@ const app_wiring_1 = require("./src/app.wiring");
 const reviews_routes_1 = __importDefault(require("./src/modules/reviews/reviews.routes"));
 const tenancy_routes_1 = __importDefault(require("./src/modules/tenancy/http/tenancy.routes"));
 const path_1 = __importDefault(require("path"));
+const upload_1 = require("./src/core/storage/upload");
+const request_context_1 = require("@/shared/observability/request-context");
 const app = (0, express_1.default)();
+app.use(request_context_1.requestContextMiddleware);
 // 🔹 CORS aquí
 app.use((0, cors_1.default)({
     origin: process.env.FRONTEND_URL, // frontend
@@ -39,8 +42,9 @@ const staticOptions = {
         res.setHeader("X-Content-Type-Options", "nosniff");
     },
 };
-app.use("/img", express_1.default.static("public/img", staticOptions));
-app.use("/avatars", express_1.default.static(path_1.default.resolve(__dirname, "../public/img/avatars"), staticOptions));
+const fileStorageRoot = (0, upload_1.resolveFileStorageRoot)();
+app.use("/img", express_1.default.static(path_1.default.join(fileStorageRoot, "img"), staticOptions));
+app.use("/avatars", express_1.default.static(path_1.default.join(fileStorageRoot, "img", "avatars"), staticOptions));
 // Nota (Fase 4 D6): Se retira express.static('/certificates'); la entrega es privada y autenticada.
 // Rutas
 app.use("/api/auth", identity_routes_1.default);

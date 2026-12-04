@@ -68,13 +68,16 @@ export function extractPrismaClientFromContext(
 }
 
 export class PrismaTransactionRunner implements TransactionRunner {
-  constructor(private readonly client: typeof prisma = prisma) {}
+  constructor(
+    private readonly client: typeof prisma = prisma,
+    private readonly timeoutMs?: number,
+  ) {}
 
   async run<T>(fn: (tx: TransactionContext) => Promise<T>): Promise<T> {
     return (this.client.$transaction as any)(async (txClient: Prisma.TransactionClient) => {
       const txContext = createPrismaTransactionContext(txClient);
       return fn(txContext);
-    });
+    }, this.timeoutMs === undefined ? undefined : { timeout: this.timeoutMs });
   }
 }
 

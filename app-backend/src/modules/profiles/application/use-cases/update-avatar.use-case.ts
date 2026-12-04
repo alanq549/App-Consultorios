@@ -3,6 +3,7 @@
 
 import { Role } from "@prisma/client";
 import { StoragePort } from "../ports/storage.port";
+import { safeOperationalErrorCode } from "@/shared/observability/safe-operational-error-code";
 import { ClientProfileRepository } from "../ports/client-profile-repository.port";
 import { ProfessionalProfileRepository } from "../ports/professional-profile-repository.port";
 import { AdminProfileRepository } from "../ports/admin-profile-repository.port";
@@ -75,7 +76,9 @@ export class UpdateAvatarUseCase {
       try {
         await this.storagePort.deleteFile(newAvatar);
       } catch (cleanupErr) {
-        console.warn("No se pudo limpiar archivo nuevo tras fallo:", cleanupErr);
+        console.warn("[Profiles] avatar cleanup failed", {
+          code: safeOperationalErrorCode(cleanupErr, "UNKNOWN_AVATAR_CLEANUP_ERROR"),
+        });
       }
       throw error;
     }
@@ -86,7 +89,9 @@ export class UpdateAvatarUseCase {
         await this.storagePort.deleteFile(oldAvatar);
       } catch (err) {
         // Fallo de borrado en storage no debe revertir el avatar guardado exitosamente
-        console.warn("No se pudo eliminar el avatar antiguo del storage:", err);
+        console.warn("[Profiles] previous avatar cleanup failed", {
+          code: safeOperationalErrorCode(err, "UNKNOWN_AVATAR_CLEANUP_ERROR"),
+        });
       }
     }
 

@@ -4,12 +4,23 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.PrismaAppointmentOutboxDispatcher = void 0;
+exports.appointmentOutboxErrorCode = appointmentOutboxErrorCode;
 exports.purgeAppointmentOutboxBatch = purgeAppointmentOutboxBatch;
 const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../../../../src/shared/database/prisma"));
 const prisma_transaction_context_1 = require("../../../../src/shared/database/prisma-transaction-context");
 const outbox_retry_policy_1 = require("../../domain/outbox-retry-policy");
 let backlogAlertActive = false;
+const KNOWN_OUTBOX_ERROR_CODES = new Set([
+    "OUTBOX_REDRIVE_AUDIT_REQUIRED",
+    "OUTBOX_EVENT_NOT_DEAD",
+    "OUTBOX_REDRIVE_LIMIT_REACHED",
+    "OUTBOX_LEASE_FENCED",
+    "OUTBOX_ATTEMPT_FENCED",
+    "NOTIFICATION_EVENT_QUARANTINED",
+    "INVALID_APPOINTMENT_OUTBOX_PAYLOAD",
+    "INVALID_APPOINTMENT_STATUS_OUTBOX_PAYLOAD",
+]);
 class PrismaAppointmentOutboxDispatcher {
     constructor(publisher, notificationConsumer, client = prisma_1.default, random = Math.random, alert = (message, data) => console.error(message, data), leaseRenewIntervalMs = outbox_retry_policy_1.OUTBOX_LEASE_RENEW_MS) {
         this.publisher = publisher;
@@ -99,7 +110,7 @@ class PrismaAppointmentOutboxDispatcher {
             const renewTimer = setInterval(() => {
                 void this.renewLease(event).then((renewed) => { if (!renewed)
                     leaseLost = true; })
-                    .catch((error) => { leaseLost = true; this.alert("[Outbox] lease renewal failed", { eventId: event.eventId, error }); });
+                    .catch((error) => { leaseLost = true; this.alert("[Outbox] lease renewal failed", { eventId: event.eventId, errorCode: appointmentOutboxErrorCode(error) }); });
             }, this.leaseRenewIntervalMs);
             try {
                 await this.publisher.publish(event);
@@ -122,7 +133,7 @@ class PrismaAppointmentOutboxDispatcher {
                     this.alert("[Outbox] event reached dead-letter queue", {
                         eventId: event.eventId,
                         aggregateId: event.aggregateId,
-                        errorCode: errorCode(error),
+                        errorCode: appointmentOutboxErrorCode(error),
                     });
                 }
             }
@@ -288,7 +299,7 @@ class PrismaAppointmentOutboxDispatcher {
     }
     async finishFailure(event, error) {
         const now = new Date();
-        const code = errorCode(error);
+        const code = appointmentOutboxErrorCode(error);
         const dead = event.attemptCount >= outbox_retry_policy_1.OUTBOX_MAX_ATTEMPTS_PER_GENERATION;
         const nextAttemptAt = new Date(now.getTime() + (0, outbox_retry_policy_1.outboxEqualJitterDelayMs)(event.attemptCount, this.random));
         return this.client.$transaction(async (tx) => {
@@ -332,9 +343,22 @@ exports.PrismaAppointmentOutboxDispatcher = PrismaAppointmentOutboxDispatcher;
 function ownsLease(event, leaseToken, now) {
     return !!event && event.status === "LEASED" && event.leaseToken === leaseToken && !!event.leaseUntil && event.leaseUntil > now;
 }
-function errorCode(error) {
-    if (error instanceof Error && error.message)
-        return error.message.slice(0, 120);
+function appointmentOutboxErrorCode(error) {
+    if (error instanceof Error) {
+        if (KNOWN_OUTBOX_ERROR_CODES.has(error.message))
+            return error.message;
+    }
+    const prismaCode = error && typeof error === "object" && "code" in error
+        ? String(error.code)
+        : "";
+    const prismaCodes = {
+        P2002: "DATABASE_CONSTRAINT",
+        P2003: "DATABASE_RELATION",
+        P2021: "DATABASE_SCHEMA_UNAVAILABLE",
+        P2025: "DATABASE_RECORD_MISSING",
+    };
+    if (Object.prototype.hasOwnProperty.call(prismaCodes, prismaCode))
+        return prismaCodes[prismaCode];
     return "UNKNOWN_DELIVERY_ERROR";
 }
 async function purgeAppointmentOutboxBatch(client = prisma_1.default, now = new Date(), batchSize = outbox_retry_policy_1.OUTBOX_BATCH_SIZE) {

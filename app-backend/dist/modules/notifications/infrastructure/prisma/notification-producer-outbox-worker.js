@@ -4,6 +4,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.NotificationProducerOutboxWorker = void 0;
+exports.notificationOutboxErrorCode = notificationOutboxErrorCode;
 const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../../../../src/shared/database/prisma"));
 const notification_email_delivery_enqueuer_1 = require("./notification-email-delivery-enqueuer");
@@ -11,6 +12,10 @@ const CONSUMER = "notifications-producer-outbox-v2";
 const BATCH_SIZE = 50;
 const LEASE_MS = 60000;
 const MAX_ATTEMPTS = 8;
+const KNOWN_NOTIFICATION_OUTBOX_ERROR_CODES = new Set([
+    "NOTIFICATION_OUTBOX_LEASE_FENCED",
+    "INVALID_NOTIFICATION_EVENT",
+]);
 function parsePayload(value) {
     if (!value || typeof value !== "object" || Array.isArray(value))
         return null;
@@ -31,6 +36,25 @@ function validAudience(event) {
     if (event.audienceScope === "TENANT")
         return typeof event.tenantIdSnapshot === "number" && Number.isSafeInteger(event.tenantIdSnapshot);
     return (event.audienceScope === "PERSONAL" || event.audienceScope === "GLOBAL") && event.tenantIdSnapshot === null;
+}
+/** A tenant snapshot is only a routing hint until it is matched to the source aggregate. */
+async function validAppointmentBinding(client, event, payload) {
+    if (payload.appointmentId === null)
+        return event.audienceScope !== "TENANT";
+    const appointment = await client.appointment.findUnique({
+        where: { id: payload.appointmentId },
+        select: {
+            tenantIdSnapshot: true,
+            clientProfile: { select: { userId: true } },
+            professional: { select: { userId: true } },
+        },
+    });
+    if (!appointment || appointment.tenantIdSnapshot !== event.tenantIdSnapshot)
+        return false;
+    if ((appointment.tenantIdSnapshot === null) !== (event.audienceScope === "PERSONAL"))
+        return false;
+    return payload.recipientUserId === appointment.clientProfile?.userId
+        || payload.recipientUserId === appointment.professional.userId;
 }
 function retryDelay(attempt) {
     const cap = Math.min(60 * 60000, 5000 * 2 ** Math.max(0, attempt - 1));
@@ -86,7 +110,10 @@ class NotificationProducerOutboxWorker {
     async process(event) {
         const payload = parsePayload(event.payload);
         const audienceValid = validAudience(event);
-        if (event.eventType !== "NOTIFICATION_REQUESTED" || !payload || !audienceValid) {
+        const appointmentBindingValid = payload
+            ? await validAppointmentBinding(this.client, event, payload)
+            : false;
+        if (event.eventType !== "NOTIFICATION_REQUESTED" || !payload || !audienceValid || !appointmentBindingValid) {
             await this.client.$transaction(async (tx) => {
                 await tx.notificationEventInbox.createMany({ data: [{ consumerName: CONSUMER, eventId: event.eventId, eventType: event.eventType, eventVersion: event.eventVersion, status: "QUARANTINED", errorCode: "INVALID_NOTIFICATION_EVENT" }], skipDuplicates: true });
                 await tx.notificationProducerEvent.updateMany({
@@ -154,5 +181,22 @@ class NotificationProducerOutboxWorker {
 }
 exports.NotificationProducerOutboxWorker = NotificationProducerOutboxWorker;
 function errorCode(error) {
-    return error instanceof Error ? error.message.slice(0, 120) : "UNKNOWN_NOTIFICATION_OUTBOX_ERROR";
+    return notificationOutboxErrorCode(error);
+}
+function notificationOutboxErrorCode(error) {
+    const candidate = error instanceof Error ? error.message : "";
+    if (KNOWN_NOTIFICATION_OUTBOX_ERROR_CODES.has(candidate))
+        return candidate;
+    const prismaCode = error && typeof error === "object" && "code" in error
+        ? String(error.code)
+        : "";
+    const prismaCodes = {
+        P2002: "DATABASE_CONSTRAINT",
+        P2003: "DATABASE_RELATION",
+        P2021: "DATABASE_SCHEMA_UNAVAILABLE",
+        P2025: "DATABASE_RECORD_MISSING",
+    };
+    if (Object.prototype.hasOwnProperty.call(prismaCodes, prismaCode))
+        return prismaCodes[prismaCode];
+    return "UNKNOWN_NOTIFICATION_OUTBOX_ERROR";
 }

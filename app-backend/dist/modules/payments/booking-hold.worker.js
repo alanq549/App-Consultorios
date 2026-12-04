@@ -17,6 +17,8 @@ const consume_booking_hold_use_case_1 = require("./application/use-cases/consume
 const prisma_booking_hold_appointment_creator_1 = require("./infrastructure/prisma/prisma-booking-hold-appointment-creator");
 const prisma_guest_retention_registrar_1 = require("./infrastructure/prisma/prisma-guest-retention-registrar");
 const mercado_pago_payment_provider_adapter_1 = require("./infrastructure/providers/mercado-pago-payment-provider.adapter");
+const safe_operational_error_code_1 = require("@/shared/observability/safe-operational-error-code");
+const background_workers_enabled_1 = require("@/shared/observability/background-workers-enabled");
 const prisma_transaction_context_1 = require("../../src/shared/database/prisma-transaction-context");
 let isCronRunning = false;
 let cronTask = null;
@@ -182,7 +184,9 @@ async function processBookingHoldExpirationsBatch(batchSize = 50, client = prism
             }
         }
         catch (err) {
-            console.error(`[BookingHold Worker] Error procesando expiración de hold #${candidate.id}:`, err);
+            console.error("[BookingHold Worker] hold expiration failed", {
+                code: (0, safe_operational_error_code_1.safeOperationalErrorCode)(err, "UNKNOWN_HOLD_EXPIRATION_ERROR"),
+            });
         }
     }
     return {
@@ -209,7 +213,9 @@ async function runBookingHoldExpirationJob(client = prisma_1.default, providerPo
         return result;
     }
     catch (err) {
-        console.error("[BookingHold Worker] Error fatal en ejecución del cron:", err);
+        console.error("[BookingHold Worker] scheduled batch failed", {
+            code: (0, safe_operational_error_code_1.safeOperationalErrorCode)(err, "UNKNOWN_HOLD_EXPIRATION_ERROR"),
+        });
         return null;
     }
     finally {
@@ -220,6 +226,8 @@ async function runBookingHoldExpirationJob(client = prisma_1.default, providerPo
  * Inicia el cron programado para ejecutarse cada minuto.
  */
 function startBookingHoldCron(client = prisma_1.default, providerPort = new mercado_pago_payment_provider_adapter_1.MercadoPagoPaymentProviderAdapter()) {
+    if (!(0, background_workers_enabled_1.backgroundWorkersEnabled)())
+        return null;
     if (cronTask)
         return cronTask;
     cronTask = node_cron_1.default.schedule("* * * * *", async () => {

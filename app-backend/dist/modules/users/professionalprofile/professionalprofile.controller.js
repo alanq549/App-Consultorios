@@ -11,12 +11,15 @@ const prisma_professional_profile_repository_1 = require("../../../src/modules/p
 const get_public_professional_profile_use_case_1 = require("../../../src/modules/profiles/application/use-cases/get-public-professional-profile.use-case");
 const list_public_professional_profiles_use_case_1 = require("../../../src/modules/profiles/application/use-cases/list-public-professional-profiles.use-case");
 const get_certificate_file_use_case_1 = require("../../../src/modules/profiles/application/use-cases/get-certificate-file.use-case");
+const prisma_certificate_file_reader_1 = require("@/modules/profiles/infrastructure/prisma/prisma-certificate-file-reader");
+const local_certificate_file_storage_adapter_1 = require("@/modules/profiles/infrastructure/storage/local-certificate-file-storage.adapter");
 const profile_error_mapper_1 = require("../../../src/modules/profiles/http/profile-error-mapper");
+const safe_operational_error_code_1 = require("@/shared/observability/safe-operational-error-code");
 const upload_1 = require("../../../src/core/storage/upload");
 const professionalProfileRepo = new prisma_professional_profile_repository_1.PrismaProfessionalProfileRepository();
 const getPublicProfessionalProfileUseCase = new get_public_professional_profile_use_case_1.GetPublicProfessionalProfileUseCase(professionalProfileRepo);
 const listPublicProfessionalProfilesUseCase = new list_public_professional_profiles_use_case_1.ListPublicProfessionalProfilesUseCase(professionalProfileRepo);
-const getCertificateFileUseCase = new get_certificate_file_use_case_1.GetCertificateFileUseCase();
+const getCertificateFileUseCase = new get_certificate_file_use_case_1.GetCertificateFileUseCase(new prisma_certificate_file_reader_1.PrismaCertificateFileReader(), new local_certificate_file_storage_adapter_1.LocalCertificateFileStorageAdapter());
 class ProfessionalProfileController {
     // obtener perfil profesional público por ID
     static async getPublic(req, res, next) {
@@ -115,9 +118,8 @@ class ProfessionalProfileController {
                             await node_fs_1.default.promises.unlink(file.path);
                         }
                         catch (unlinkErr) {
-                            console.error("Fallo observable al limpiar archivo de certificado tras error de validación de contenido:", {
-                                path: file.path,
-                                error: unlinkErr,
+                            console.error("[Profiles] temporary certificate cleanup failed", {
+                                code: (0, safe_operational_error_code_1.safeOperationalErrorCode)(unlinkErr, "UNKNOWN_CERTIFICATE_CLEANUP_ERROR"),
                             });
                         }
                     }
@@ -125,7 +127,9 @@ class ProfessionalProfileController {
                         err instanceof upload_1.MimeTypeMismatchError) {
                         return res.status(400).json({ message: err.message });
                     }
-                    console.error("Error operativo al validar archivo de certificado:", err);
+                    console.error("[Profiles] certificate content validation failed", {
+                        code: (0, safe_operational_error_code_1.safeOperationalErrorCode)(err, "UNKNOWN_CERTIFICATE_VALIDATION_ERROR"),
+                    });
                     return next(err);
                 }
             }
@@ -139,9 +143,8 @@ class ProfessionalProfileController {
                         await node_fs_1.default.promises.unlink(file.path);
                     }
                     catch (unlinkErr) {
-                        console.error("Fallo observable al limpiar archivo de certificado tras error de validación de datos:", {
-                            path: file.path,
-                            error: unlinkErr,
+                        console.error("[Profiles] temporary certificate cleanup failed", {
+                            code: (0, safe_operational_error_code_1.safeOperationalErrorCode)(unlinkErr, "UNKNOWN_CERTIFICATE_CLEANUP_ERROR"),
                         });
                     }
                 }
@@ -160,9 +163,8 @@ class ProfessionalProfileController {
                         await node_fs_1.default.promises.unlink(file.path);
                     }
                     catch (unlinkErr) {
-                        console.error("Fallo observable al limpiar archivo de certificado tras error de persistencia:", {
-                            path: file.path,
-                            error: unlinkErr,
+                        console.error("[Profiles] temporary certificate cleanup failed", {
+                            code: (0, safe_operational_error_code_1.safeOperationalErrorCode)(unlinkErr, "UNKNOWN_CERTIFICATE_CLEANUP_ERROR"),
                         });
                     }
                 }

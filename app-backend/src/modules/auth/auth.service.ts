@@ -13,6 +13,7 @@ import type { NotificationEventPublisherPort } from "@/modules/notifications/app
 import type { CatalogTaxonomyContract } from "@/modules/catalog";
 import { createPrismaTransactionContext } from "@/shared/database/prisma-transaction-context";
 import type { PreferencesProvisioningPort } from "@/modules/preferences/preferences-provisioning.port";
+import { safeOperationalErrorCode } from "@/shared/observability/safe-operational-error-code";
 
 type RegisterInput = z.infer<typeof RegisterDTO>;
 
@@ -127,7 +128,9 @@ export class AuthService {
       try {
         await sendVerificationEmail(user.email, token);
       } catch (err) {
-        console.error("Error enviando email:", err);
+        console.error("[Auth] verification email delivery failed", {
+          code: safeOperationalErrorCode(err, "UNKNOWN_EMAIL_DELIVERY_ERROR"),
+        });
       }
 
       const response: RegisterResponse = {

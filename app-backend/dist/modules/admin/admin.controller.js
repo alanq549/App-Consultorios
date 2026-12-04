@@ -8,6 +8,7 @@ const set_professional_status_use_case_1 = require("../../src/modules/profiles/a
 const get_pending_profiles_use_case_1 = require("../../src/modules/profiles/application/use-cases/get-pending-profiles.use-case");
 const get_all_profiles_use_case_1 = require("../../src/modules/profiles/application/use-cases/get-all-profiles.use-case");
 const profile_errors_1 = require("../../src/modules/profiles/domain/profile-errors");
+const safe_operational_error_code_1 = require("@/shared/observability/safe-operational-error-code");
 const professionalProfileRepo = new prisma_professional_profile_repository_1.PrismaProfessionalProfileRepository();
 const specialtyChecker = new prisma_catalog_specialty_checker_1.PrismaCatalogSpecialtyChecker();
 let notificationPublisher;
@@ -56,7 +57,7 @@ class AdminController {
             }
             return res.status(500).json({
                 message: "Error al revisar perfil",
-                error: error instanceof Error ? error.message : error,
+                error: (0, safe_operational_error_code_1.safeOperationalErrorCode)(error, "UNKNOWN_PROFILE_REVIEW_ERROR"),
             });
         }
     }
@@ -68,7 +69,7 @@ class AdminController {
         catch (error) {
             return res.status(500).json({
                 message: "Error al obtener perfiles pendientes",
-                error: error instanceof Error ? error.message : error,
+                error: (0, safe_operational_error_code_1.safeOperationalErrorCode)(error, "UNKNOWN_PROFILE_READ_ERROR"),
             });
         }
     }
@@ -80,7 +81,7 @@ class AdminController {
         catch (error) {
             return res.status(500).json({
                 message: "Error al obtener perfiles",
-                error: error instanceof Error ? error.message : error,
+                error: (0, safe_operational_error_code_1.safeOperationalErrorCode)(error, "UNKNOWN_PROFILE_READ_ERROR"),
             });
         }
     }
@@ -116,7 +117,7 @@ class AdminController {
             }
             return res.status(500).json({
                 message: "Error al actualizar estado del perfil",
-                error: error instanceof Error ? error.message : error,
+                error: (0, safe_operational_error_code_1.safeOperationalErrorCode)(error, "UNKNOWN_PROFILE_STATUS_ERROR"),
             });
         }
     }

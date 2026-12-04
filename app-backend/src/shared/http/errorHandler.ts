@@ -5,6 +5,8 @@ import { Request, Response, NextFunction } from "express";
 import { ZodError } from "zod";
 import { AppError } from "../errors/AppError";
 import { MulterError } from "multer";
+import { safeOperationalErrorCode } from "@/shared/observability/safe-operational-error-code";
+import { currentRequestId } from "@/shared/observability/request-context";
 
 export function errorHandler(
   err: any,
@@ -41,12 +43,14 @@ export function errorHandler(
   if (err instanceof MulterError) {
     return res.status(400).json({
       message: "Error al subir archivo",
-      error: err.message,
     });
   }
 
   // Registra en consola cualquier error inesperado o no controlado (bugs, caídas de BD)
-  console.error("💥 ERROR:", err);
+  console.error("[HTTP] Unhandled request failure", {
+    requestId: currentRequestId(),
+    code: safeOperationalErrorCode(err, "UNKNOWN_HTTP_ERROR"),
+  });
 
   // Respuesta genérica de seguridad para no exponer detalles internos al cliente
   return res.status(500).json({

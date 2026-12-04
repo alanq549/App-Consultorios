@@ -17,7 +17,7 @@ export class PrismaReviewsRepository {
         rating: input.rating, comment: input.comment, publicationState: "PUBLISHED",
       }});
       await tx.reviewOutboxEvent.create({data: {
-        reviewId: review.id, aggregateVersion: review.aggregateVersion, eventType: "ReviewStateChanged",
+        reviewId: review.id, tenantIdSnapshot: review.tenantIdSnapshot, aggregateVersion: review.aggregateVersion, eventType: "ReviewStateChanged",
         professionalProfileId: input.professionalProfileId, publicationState: "PUBLISHED", effectiveRating: input.rating,
       }});
       await input.notify(tx);
@@ -42,8 +42,8 @@ export class PrismaReviewsRepository {
     const actor = await prisma.user.findUnique({where: {id: input.actorUserId}, select: {role: true}});
     if (actor?.role !== "ADMIN") throw new AppError("No autorizado para moderar reseñas.", 403);
     return prisma.$transaction(async tx => {
-      const [row] = await tx.$queryRaw<Array<{id:number; aggregateVersion:number; rating:number; publicationState:string; professionalProfileId:number|null; comment:string|null}>>`
-        SELECT "id", "aggregateVersion", "rating", "publicationState", "professionalProfileId", "comment" FROM "Review" WHERE "id"=${input.reviewId} FOR UPDATE`;
+      const [row] = await tx.$queryRaw<Array<{id:number; aggregateVersion:number; rating:number; publicationState:string; professionalProfileId:number|null; tenantIdSnapshot:number|null; comment:string|null}>>`
+        SELECT "id", "aggregateVersion", "rating", "publicationState", "professionalProfileId", "tenantIdSnapshot", "comment" FROM "Review" WHERE "id"=${input.reviewId} FOR UPDATE`;
       if (!row || row.professionalProfileId === null) throw new AppError("Reseña no encontrada o sin perfil verificable.", 404);
       if (input.action === "CORRECT" && input.rating === undefined && input.comment === undefined) throw new AppError("Indica rating o comentario corregido.", 400);
       const nextRating = input.rating ?? row.rating;
@@ -74,7 +74,7 @@ export class PrismaReviewsRepository {
           ${previousCommentDigest?.keyVersion ?? newCommentDigest?.keyVersion ?? null},
           ${commentEvidenceExpiresAt}, ${row.publicationState}, ${nextState}
         )`;
-      await tx.reviewOutboxEvent.create({data: {reviewId: row.id, aggregateVersion: updated.aggregateVersion, eventType: "ReviewStateChanged", professionalProfileId: row.professionalProfileId, publicationState: nextState, effectiveRating: nextState === "PUBLISHED" ? nextRating : null}});
+      await tx.reviewOutboxEvent.create({data: {reviewId: row.id, tenantIdSnapshot: row.tenantIdSnapshot, aggregateVersion: updated.aggregateVersion, eventType: "ReviewStateChanged", professionalProfileId: row.professionalProfileId, publicationState: nextState, effectiveRating: nextState === "PUBLISHED" ? nextRating : null}});
       return updated;
     });
   }

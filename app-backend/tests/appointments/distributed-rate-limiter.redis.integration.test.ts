@@ -1,25 +1,28 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import IORedis from "ioredis";
 import { RedisDistributedRateLimiter } from "@/modules/appointments/infrastructure/rate-limiter/redis-distributed-rate-limiter";
+import { assertIsolatedRedisTestTarget } from "@/shared/observability/assert-isolated-redis-test-target";
 
 // Never fall back to the application's REDIS_URL. Without a dedicated test endpoint, skip safely.
-const redisUrl = process.env.TEST_REDIS_URL;
-describe.skipIf(!redisUrl)("Distributed rate limiter Redis integration", () => {
-  const redis = new IORedis(redisUrl!, { lazyConnect: true, maxRetriesPerRequest: 1, connectTimeout: 1500 });
+const enabled = process.env.RUN_REDIS_INTEGRATION === "1";
+const allowSharedRedis = process.env.TEST_REDIS_ALLOW_SHARED_INSTANCE === "true";
+const redisUrl = enabled ? process.env.TEST_REDIS_URL ?? (allowSharedRedis ? process.env.REDIS_URL : undefined) : undefined;
+const testNamespace = process.env.TEST_REDIS_NAMESPACE?.trim();
+if (enabled && (!redisUrl || (allowSharedRedis && !testNamespace))) throw new Error("RUN_REDIS_INTEGRATION=1 requiere TEST_REDIS_URL; Redis compartido requiere TEST_REDIS_ALLOW_SHARED_INSTANCE=true y TEST_REDIS_NAMESPACE.");
+describe.skipIf(!enabled)("Distributed rate limiter Redis integration", () => {
+  const redis = new IORedis(redisUrl ?? "redis://disabled:disabled@localhost:6379", { lazyConnect: true, maxRetriesPerRequest: 1, connectTimeout: 1500 });
   redis.on("error", () => {});
-  const key = "test:guest-rate:" + Date.now() + ":" + Math.random();
+  const key = `test:${testNamespace ?? "isolated"}:guest-rate:${Date.now()}:${Math.random()}`;
   const limiter = new RedisDistributedRateLimiter({ redisClient: redis });
   let connected = false;
   beforeAll(async () => {
-    const target = new URL(redisUrl!);
-    if (target.protocol !== "redis:" && target.protocol !== "rediss:") {
-      throw new Error("TEST_REDIS_URL debe usar redis:// o rediss://.");
-    }
-    const host = target.hostname.toLowerCase();
-    const pinnedTestHost = process.env.TEST_REDIS_HOST?.trim().toLowerCase();
-    if (!host.endsWith(".upstash.io") || !pinnedTestHost || host !== pinnedTestHost) {
-      throw new Error("Redis integration bloqueada: el host debe coincidir con TEST_REDIS_HOST y ser un endpoint Upstash dedicado de test.");
-    }
+    assertIsolatedRedisTestTarget({
+      url: redisUrl!,
+      expectedHost: process.env.TEST_REDIS_HOST,
+      applicationHost: process.env.APP_REDIS_HOST_FOR_TEST_GUARD,
+      allowSharedInstance: allowSharedRedis,
+      testNamespace,
+    });
     await redis.connect();
     const response = await redis.ping();
     if (response !== "PONG") throw new Error("Redis test no respondió PONG.");

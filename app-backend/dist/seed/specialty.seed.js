@@ -6,6 +6,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.seedSpecialties = seedSpecialties;
 // src/seed/specialty.seed.ts
 const prisma_1 = __importDefault(require("../shared/database/prisma"));
+const safe_operational_error_code_1 = require("@/shared/observability/safe-operational-error-code");
 async function seedSpecialties() {
     const specialties = [
         { name: "Cardiología", description: "Especialidad médica del corazón y el sistema circulatorio" },
@@ -27,7 +28,9 @@ async function seedSpecialties() {
             console.log(`[SEED] Specialty creada: ${specialty.name} ✅`);
         }
         catch (error) {
-            console.error(`[SEED] Error creando specialty ${specialty.name}:`, error);
+            console.error("[Seed] specialty upsert failed", {
+                code: (0, safe_operational_error_code_1.safeOperationalErrorCode)(error, "UNKNOWN_SEED_ERROR"),
+            });
         }
     }
 }

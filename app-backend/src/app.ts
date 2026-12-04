@@ -24,8 +24,11 @@ import {
 import ReviewsRoutes from "@/modules/reviews/reviews.routes";
 import tenancyRoutes from "@/modules/tenancy/http/tenancy.routes";
 import path from "path";
+import { resolveFileStorageRoot } from "@/core/storage/upload";
+import { requestContextMiddleware } from "@/shared/observability/request-context";
 
 const app = express();
+app.use(requestContextMiddleware);
 
 // 🔹 CORS aquí
 app.use(cors({
@@ -47,8 +50,9 @@ const staticOptions = {
     res.setHeader("X-Content-Type-Options", "nosniff");
   },
 };
-app.use("/img", express.static("public/img", staticOptions));
-app.use("/avatars", express.static(path.resolve(__dirname, "../public/img/avatars"), staticOptions));
+const fileStorageRoot = resolveFileStorageRoot();
+app.use("/img", express.static(path.join(fileStorageRoot, "img"), staticOptions));
+app.use("/avatars", express.static(path.join(fileStorageRoot, "img", "avatars"), staticOptions));
 // Nota (Fase 4 D6): Se retira express.static('/certificates'); la entrega es privada y autenticada.
 
 // Rutas

@@ -37,6 +37,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.MimeTypeMismatchError = exports.InvalidFileContentError = exports.MIME_EXTENSIONS = void 0;
+exports.resolveFileStorageRoot = resolveFileStorageRoot;
 exports.validateFileMagicBytes = validateFileMagicBytes;
 exports.normalizeMimeType = normalizeMimeType;
 exports.validateUploadedFileContent = validateUploadedFileContent;
@@ -52,6 +53,9 @@ exports.MIME_EXTENSIONS = {
     "image/webp": [".webp"],
     "application/pdf": [".pdf"],
 };
+function resolveFileStorageRoot(env = process.env, cwd = process.cwd()) {
+    return node_path_1.default.resolve(env.FILE_STORAGE_ROOT?.trim() || node_path_1.default.join(cwd, "public"));
+}
 /**
  * Valida la firma binaria (magic bytes) del archivo para certificar el formato real del contenido.
  */
@@ -147,7 +151,7 @@ function createUploader(folder, allowedMimeTypes = [
     "image/jpg",
     "application/pdf",
 ], maxSizeBytes = 10 * 1024 * 1024) {
-    const uploadPath = node_path_1.default.join(process.cwd(), "public", folder);
+    const uploadPath = node_path_1.default.resolve(resolveFileStorageRoot(), folder);
     // Asegurar que la carpeta exista siempre
     if (!node_fs_1.default.existsSync(uploadPath)) {
         node_fs_1.default.mkdirSync(uploadPath, { recursive: true });

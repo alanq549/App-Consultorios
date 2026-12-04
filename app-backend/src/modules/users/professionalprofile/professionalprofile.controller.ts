@@ -14,7 +14,10 @@ import { PrismaProfessionalProfileRepository } from "@/modules/profiles/infrastr
 import { GetPublicProfessionalProfileUseCase } from "@/modules/profiles/application/use-cases/get-public-professional-profile.use-case";
 import { ListPublicProfessionalProfilesUseCase } from "@/modules/profiles/application/use-cases/list-public-professional-profiles.use-case";
 import { GetCertificateFileUseCase } from "@/modules/profiles/application/use-cases/get-certificate-file.use-case";
+import { PrismaCertificateFileReader } from "@/modules/profiles/infrastructure/prisma/prisma-certificate-file-reader";
+import { LocalCertificateFileStorageAdapter } from "@/modules/profiles/infrastructure/storage/local-certificate-file-storage.adapter";
 import { mapProfileErrorToHttp } from "@/modules/profiles/http/profile-error-mapper";
+import { safeOperationalErrorCode } from "@/shared/observability/safe-operational-error-code";
 import {
   validateUploadedFileContent,
   InvalidFileContentError,
@@ -27,7 +30,10 @@ const getPublicProfessionalProfileUseCase =
   new GetPublicProfessionalProfileUseCase(professionalProfileRepo);
 const listPublicProfessionalProfilesUseCase =
   new ListPublicProfessionalProfilesUseCase(professionalProfileRepo);
-const getCertificateFileUseCase = new GetCertificateFileUseCase();
+const getCertificateFileUseCase = new GetCertificateFileUseCase(
+  new PrismaCertificateFileReader(),
+  new LocalCertificateFileStorageAdapter(),
+);
 
 export class ProfessionalProfileController {
   // obtener perfil profesional público por ID
@@ -191,13 +197,9 @@ export class ProfessionalProfileController {
             try {
               await fs.promises.unlink(file.path);
             } catch (unlinkErr) {
-              console.error(
-                "Fallo observable al limpiar archivo de certificado tras error de validación de contenido:",
-                {
-                  path: file.path,
-                  error: unlinkErr,
-                }
-              );
+              console.error("[Profiles] temporary certificate cleanup failed", {
+                code: safeOperationalErrorCode(unlinkErr, "UNKNOWN_CERTIFICATE_CLEANUP_ERROR"),
+              });
             }
           }
           if (
@@ -206,7 +208,9 @@ export class ProfessionalProfileController {
           ) {
             return res.status(400).json({ message: err.message });
           }
-          console.error("Error operativo al validar archivo de certificado:", err);
+          console.error("[Profiles] certificate content validation failed", {
+            code: safeOperationalErrorCode(err, "UNKNOWN_CERTIFICATE_VALIDATION_ERROR"),
+          });
           return next(err);
         }
       }
@@ -219,13 +223,9 @@ export class ProfessionalProfileController {
           try {
             await fs.promises.unlink(file.path);
           } catch (unlinkErr) {
-            console.error(
-              "Fallo observable al limpiar archivo de certificado tras error de validación de datos:",
-              {
-                path: file.path,
-                error: unlinkErr,
-              }
-            );
+            console.error("[Profiles] temporary certificate cleanup failed", {
+              code: safeOperationalErrorCode(unlinkErr, "UNKNOWN_CERTIFICATE_CLEANUP_ERROR"),
+            });
           }
         }
         throw parseErr;
@@ -245,13 +245,9 @@ export class ProfessionalProfileController {
           try {
             await fs.promises.unlink(file.path);
           } catch (unlinkErr) {
-            console.error(
-              "Fallo observable al limpiar archivo de certificado tras error de persistencia:",
-              {
-                path: file.path,
-                error: unlinkErr,
-              }
-            );
+            console.error("[Profiles] temporary certificate cleanup failed", {
+              code: safeOperationalErrorCode(unlinkErr, "UNKNOWN_CERTIFICATE_CLEANUP_ERROR"),
+            });
           }
         }
         throw persistErr;

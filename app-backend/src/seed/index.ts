@@ -4,6 +4,7 @@ import { seedProfessionals } from "./professional.seed";
 import { seedSchedules } from "./schedule.seed";
 import { seedSpecialties } from "./specialty.seed";
 import { seedPaymentsSandbox } from "./payments-sandbox.seed";
+import { safeOperationalErrorCode } from "@/shared/observability/safe-operational-error-code";
 // import { seedRoles } from './roles.seed';
 // import { seedUsers } from './users.seed';
 
@@ -20,7 +21,9 @@ export const runSeeds = async () => {
       await seedPaymentsSandbox();
     }
   } catch (err) {
-    console.error("❌ Error crítico ejecutando seeds:", err);
+    console.error("[Seed] execution failed", {
+      code: safeOperationalErrorCode(err, "UNKNOWN_SEED_ERROR"),
+    });
     throw err; // Propagar para detener el arranque del servidor
   }
 

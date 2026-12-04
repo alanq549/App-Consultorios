@@ -41,13 +41,13 @@ export class ProfileReviewRatingOutboxConsumer {
   async processEvent(eventId: string): Promise<boolean> {
     const event = await this.client.reviewOutboxEvent.findUnique({
       where: { eventId },
-      select: { professionalProfileId: true, status: true },
+      select: { professionalProfileId: true, reviewId: true, tenantIdSnapshot: true, status: true },
     });
     if (!event || event.status !== ReviewOutboxStatus.PENDING) return false;
-    return this.apply(eventId, event.professionalProfileId);
+    return this.apply(eventId, event.professionalProfileId, event.reviewId, event.tenantIdSnapshot);
   }
 
-  private async apply(eventId: string, professionalProfileId: number): Promise<boolean> {
+  private async apply(eventId: string, professionalProfileId: number, reviewId: number, tenantIdSnapshot: number | null): Promise<boolean> {
     return this.client.$transaction(async (tx) => {
       // Serialize all rating deltas for one profile before reading the prior aggregate.
       const locked = await tx.$queryRaw<Array<{ id: number }>>`
@@ -57,6 +57,20 @@ export class ProfileReviewRatingOutboxConsumer {
 
       const event = await tx.reviewOutboxEvent.findUnique({ where: { eventId } });
       if (!event || event.status !== ReviewOutboxStatus.PENDING) return false;
+      const source = await tx.review.findUnique({
+        where: { id: reviewId },
+        select: { professionalProfileId: true, tenantIdSnapshot: true },
+      });
+      if (
+        !source
+        || source.professionalProfileId !== professionalProfileId
+        || source.tenantIdSnapshot !== tenantIdSnapshot
+        || event.reviewId !== reviewId
+        || event.professionalProfileId !== professionalProfileId
+        || event.tenantIdSnapshot !== tenantIdSnapshot
+      ) {
+        throw new Error("REVIEW_OUTBOX_SOURCE_SCOPE_MISMATCH");
+      }
       if (
         (event.publicationState === "PUBLISHED" && event.effectiveRating === null)
         || (event.publicationState !== "PUBLISHED" && event.effectiveRating !== null)
@@ -128,10 +142,15 @@ export class ProfileReviewRatingOutboxConsumer {
           status: dead ? ReviewOutboxStatus.DEAD : ReviewOutboxStatus.PENDING,
           nextAttemptAt: new Date(Date.now() + reviewRatingRetryDelayMs(attemptCount)),
           deadLetterAt: dead ? new Date() : null,
-          lastErrorCode: error instanceof Error ? error.message.slice(0, 120) : "UNKNOWN_PROJECTION_ERROR",
+          lastErrorCode: projectionErrorCode(error),
         },
       });
       return dead;
     });
   }
+}
+
+function projectionErrorCode(error: unknown): string {
+  const candidate = error instanceof Error ? error.message : "";
+  return /^[A-Z][A-Z0-9_]{1,119}$/.test(candidate) ? candidate : "REVIEW_RATING_PROJECTION_ERROR";
 }

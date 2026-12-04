@@ -13,6 +13,7 @@ const auth_mail_1 = require("./auth.mail");
 const media_1 = require("../../src/core/config/media");
 const AppError_1 = require("../../src/shared/errors/AppError");
 const prisma_transaction_context_1 = require("../../src/shared/database/prisma-transaction-context");
+const safe_operational_error_code_1 = require("@/shared/observability/safe-operational-error-code");
 class AuthService {
     /**
      * Inyecta dependencias desde el Composition Root de aplicación (src/app.wiring.ts).
@@ -100,7 +101,9 @@ class AuthService {
                 await (0, auth_mail_1.sendVerificationEmail)(user.email, token);
             }
             catch (err) {
-                console.error("Error enviando email:", err);
+                console.error("[Auth] verification email delivery failed", {
+                    code: (0, safe_operational_error_code_1.safeOperationalErrorCode)(err, "UNKNOWN_EMAIL_DELIVERY_ERROR"),
+                });
             }
             const response = {
                 id: user.id,

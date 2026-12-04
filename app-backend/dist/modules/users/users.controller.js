@@ -29,6 +29,7 @@ const prisma_admin_profile_repository_1 = require("../../src/modules/profiles/in
 const prisma_user_config_reader_1 = require("../../src/modules/profiles/infrastructure/prisma/prisma-user-config-reader");
 const local_storage_adapter_1 = require("../../src/modules/profiles/infrastructure/storage/local-storage.adapter");
 const profile_error_mapper_1 = require("../../src/modules/profiles/http/profile-error-mapper");
+const safe_operational_error_code_1 = require("@/shared/observability/safe-operational-error-code");
 // Errores de Dominio
 const identity_errors_1 = require("../../src/modules/identity/domain/identity-errors");
 const AppError_1 = require("../../src/shared/errors/AppError");
@@ -141,9 +142,8 @@ class UsersController {
                         await node_fs_1.default.promises.unlink(req.file.path);
                     }
                     catch (unlinkErr) {
-                        console.error("Fallo observable al limpiar archivo temporal tras error de validación:", {
-                            path: req.file.path,
-                            error: unlinkErr,
+                        console.error("[Profiles] temporary avatar cleanup failed", {
+                            code: (0, safe_operational_error_code_1.safeOperationalErrorCode)(unlinkErr, "UNKNOWN_AVATAR_CLEANUP_ERROR"),
                         });
                     }
                 }
@@ -153,9 +153,8 @@ class UsersController {
                     return res.status(400).json({ message: err.message });
                 }
                 // Si es un fallo operativo de filesystem (EIO, permisos, etc.), registrar y propagar como 500
-                console.error("Error operativo de filesystem al leer o validar el archivo subido:", {
-                    path: req.file.path,
-                    error: err,
+                console.error("[Profiles] uploaded avatar validation failed", {
+                    code: (0, safe_operational_error_code_1.safeOperationalErrorCode)(err, "UNKNOWN_AVATAR_VALIDATION_ERROR"),
                 });
                 return next(err);
             }

@@ -6,19 +6,22 @@ import { purgeAppointmentOutboxBatch } from "@/modules/appointments/infrastructu
 import { RedisAppointmentEventPublisher } from "@/modules/appointments/infrastructure/redis/redis-appointment-event-publisher";
 import type { OutboxNotificationConsumer } from "@/modules/appointments/application/ports/outbox-notification-consumer.port";
 import { assertIsolatedPostgresTestTarget } from "../support/postgres-test-database-guard";
+import { assertIsolatedRedisTestTarget } from "@/shared/observability/assert-isolated-redis-test-target";
 
 const databaseUrl = process.env.TEST_DATABASE_URL_PSG;
-const redisUrl = process.env.TEST_REDIS_URL;
+const allowSharedRedis = process.env.TEST_REDIS_ALLOW_SHARED_INSTANCE === "true";
+const redisUrl = process.env.TEST_REDIS_URL ?? (allowSharedRedis ? process.env.REDIS_URL : undefined);
+const testNamespace = process.env.TEST_REDIS_NAMESPACE?.trim();
 if (!databaseUrl) throw new Error("Se requiere TEST_DATABASE_URL_PSG para Outbox integration.");
-if (!redisUrl) throw new Error("Se requiere TEST_REDIS_URL para Outbox integration.");
+if (!redisUrl || (allowSharedRedis && !testNamespace)) throw new Error("Se requiere TEST_REDIS_URL; Redis compartido requiere TEST_REDIS_ALLOW_SHARED_INSTANCE=true y TEST_REDIS_NAMESPACE.");
 
 const testPrisma = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
-const redisUrlParsed = new URL(redisUrl);
 const testRedis = new IORedis(redisUrl, { lazyConnect: true, enableOfflineQueue: false, maxRetriesPerRequest: 1 });
 const runId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-const stream = `appointments:events:test:${runId}`;
+const stream = `test:${testNamespace ?? "isolated"}:appointments:events:${runId}`;
 const eventIds: string[] = [];
 const aggregates: number[] = [];
+let redisConnected = false;
 const consumer: OutboxNotificationConsumer = { consume: async () => undefined };
 
 describe.skipIf(process.env.RUN_OUTBOX_INTEGRATION !== "1")("Appointment outbox dispatcher PostgreSQL + Redis integration", () => {
@@ -28,14 +31,16 @@ describe.skipIf(process.env.RUN_OUTBOX_INTEGRATION !== "1")("Appointment outbox 
       expectedHost: process.env.TEST_DATABASE_HOST,
       applicationHost: process.env.APP_DATABASE_HOST_FOR_TEST_GUARD,
     });
-    const redisHost = redisUrlParsed.hostname.toLowerCase();
-    if (
-      (redisUrlParsed.protocol !== "redis:" && redisUrlParsed.protocol !== "rediss:") ||
-      !redisHost.endsWith(".upstash.io") ||
-      redisHost !== process.env.TEST_REDIS_HOST?.trim().toLowerCase()
-    ) throw new Error("Redis outbox integration no coincide con el host Upstash fijado para test.");
+    assertIsolatedRedisTestTarget({
+      url: redisUrl,
+      expectedHost: process.env.TEST_REDIS_HOST,
+      applicationHost: process.env.APP_REDIS_HOST_FOR_TEST_GUARD,
+      allowSharedInstance: allowSharedRedis,
+      testNamespace,
+    });
     await testRedis.connect();
     expect(await testRedis.ping()).toBe("PONG");
+    redisConnected = true;
     const target = await testPrisma.$queryRaw<Array<{ database: string }>>`SELECT current_database() AS database`;
     if (target[0]?.database !== new URL(databaseUrl!).pathname.slice(1)) {
       throw new Error("Prisma no está conectado a TEST_DATABASE_URL_PSG.");
@@ -48,8 +53,12 @@ describe.skipIf(process.env.RUN_OUTBOX_INTEGRATION !== "1")("Appointment outbox 
       await testPrisma.outboxRedriveAudit.deleteMany({ where: { eventId: { in: eventIds } } });
       await testPrisma.appointmentOutboxEvent.deleteMany({ where: { eventId: { in: eventIds } } });
     }
-    await testRedis.del(stream);
-    await testRedis.quit();
+    if (redisConnected) {
+      await testRedis.del(stream);
+      await testRedis.quit();
+    } else {
+      testRedis.disconnect();
+    }
     await testPrisma.$disconnect();
   });
 

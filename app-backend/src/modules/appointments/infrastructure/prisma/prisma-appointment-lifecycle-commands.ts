@@ -16,6 +16,7 @@ import type { TransactionRunner } from "@/shared/types/transaction-context";
 import { tryAppointmentInstants } from "@/shared/time/appointment-datetime";
 import { processAppointmentLifecycle } from "./prisma-appointment-lifecycle-processor";
 import { PrismaAppointmentOutbox } from "./prisma-appointment-outbox";
+import { APPOINTMENT_TRANSACTION_TIMEOUT_MS } from "./appointment-transaction-policy";
 
 const appointmentInclude = {
   service: true,
@@ -32,7 +33,7 @@ const appointmentInclude = {
 /** PostgreSQL adapter for authenticated lifecycle commands and their transactional outbox events. */
 export class PrismaAppointmentLifecycleCommands implements AppointmentLifecycleCommandPort {
   constructor(
-    private readonly runner: TransactionRunner = new PrismaTransactionRunner(),
+    private readonly runner: TransactionRunner = new PrismaTransactionRunner(undefined, APPOINTMENT_TRANSACTION_TIMEOUT_MS),
     private readonly outbox: AppointmentOutboxPort = new PrismaAppointmentOutbox(),
   ) {}
 

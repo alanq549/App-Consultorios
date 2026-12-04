@@ -26,6 +26,17 @@ interface ClaimedEvent extends AppointmentEventEnvelope {
 
 let backlogAlertActive = false;
 
+const KNOWN_OUTBOX_ERROR_CODES = new Set([
+  "OUTBOX_REDRIVE_AUDIT_REQUIRED",
+  "OUTBOX_EVENT_NOT_DEAD",
+  "OUTBOX_REDRIVE_LIMIT_REACHED",
+  "OUTBOX_LEASE_FENCED",
+  "OUTBOX_ATTEMPT_FENCED",
+  "NOTIFICATION_EVENT_QUARANTINED",
+  "INVALID_APPOINTMENT_OUTBOX_PAYLOAD",
+  "INVALID_APPOINTMENT_STATUS_OUTBOX_PAYLOAD",
+]);
+
 export interface OutboxBatchResult {
   claimed: number;
   delivered: number;
@@ -146,7 +157,7 @@ export class PrismaAppointmentOutboxDispatcher {
       let leaseLost = false;
       const renewTimer = setInterval(() => {
         void this.renewLease(event).then((renewed) => { if (!renewed) leaseLost = true; })
-          .catch((error) => { leaseLost = true; this.alert("[Outbox] lease renewal failed", { eventId: event.eventId, error }); });
+          .catch((error) => { leaseLost = true; this.alert("[Outbox] lease renewal failed", { eventId: event.eventId, errorCode: appointmentOutboxErrorCode(error) }); });
       }, this.leaseRenewIntervalMs);
 
       try {
@@ -166,7 +177,7 @@ export class PrismaAppointmentOutboxDispatcher {
           this.alert("[Outbox] event reached dead-letter queue", {
             eventId: event.eventId,
             aggregateId: event.aggregateId,
-            errorCode: errorCode(error),
+            errorCode: appointmentOutboxErrorCode(error),
           });
         }
       } finally {
@@ -332,7 +343,7 @@ export class PrismaAppointmentOutboxDispatcher {
 
   private async finishFailure(event: ClaimedEvent, error: unknown): Promise<"FENCED" | "RETRIED" | "DEAD"> {
     const now = new Date();
-    const code = errorCode(error);
+    const code = appointmentOutboxErrorCode(error);
     const dead = event.attemptCount >= OUTBOX_MAX_ATTEMPTS_PER_GENERATION;
     const nextAttemptAt = new Date(now.getTime() + outboxEqualJitterDelayMs(event.attemptCount, this.random));
     return this.client.$transaction(async (tx) => {
@@ -378,8 +389,20 @@ function ownsLease(
   return !!event && event.status === "LEASED" && event.leaseToken === leaseToken && !!event.leaseUntil && event.leaseUntil > now;
 }
 
-function errorCode(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message.slice(0, 120);
+export function appointmentOutboxErrorCode(error: unknown): string {
+  if (error instanceof Error) {
+    if (KNOWN_OUTBOX_ERROR_CODES.has(error.message)) return error.message;
+  }
+  const prismaCode = error && typeof error === "object" && "code" in error
+    ? String((error as { code: unknown }).code)
+    : "";
+  const prismaCodes: Record<string, string> = {
+    P2002: "DATABASE_CONSTRAINT",
+    P2003: "DATABASE_RELATION",
+    P2021: "DATABASE_SCHEMA_UNAVAILABLE",
+    P2025: "DATABASE_RECORD_MISSING",
+  };
+  if (Object.prototype.hasOwnProperty.call(prismaCodes, prismaCode)) return prismaCodes[prismaCode];
   return "UNKNOWN_DELIVERY_ERROR";
 }
 

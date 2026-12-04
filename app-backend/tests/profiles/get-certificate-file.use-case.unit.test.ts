@@ -1,12 +1,14 @@
 /// ARCHIVO: tests/profiles/get-certificate-file.use-case.unit.test.ts
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { GetCertificateFileUseCase } from "@/modules/profiles/application/use-cases/get-certificate-file.use-case";
+import { PrismaCertificateFileReader } from "@/modules/profiles/infrastructure/prisma/prisma-certificate-file-reader";
+import { LocalCertificateFileStorageAdapter } from "@/modules/profiles/infrastructure/storage/local-certificate-file-storage.adapter";
 import {
   CertificateNotFoundError,
   UnauthorizedProfileAccessError,
 } from "@/modules/profiles/domain/profile-errors";
 import prisma from "@/shared/database/prisma";
-import fs from "fs";
+import fs from "node:fs";
 
 vi.mock("@/shared/database/prisma", () => ({
   default: {
@@ -16,14 +18,17 @@ vi.mock("@/shared/database/prisma", () => ({
   },
 }));
 
-vi.mock("fs", () => ({
+vi.mock("node:fs", () => ({
   default: {
     existsSync: vi.fn(),
   },
 }));
 
 describe("GetCertificateFileUseCase — Private Delivery (Misión 6 - D6)", () => {
-  const useCase = new GetCertificateFileUseCase();
+  const useCase = new GetCertificateFileUseCase(
+    new PrismaCertificateFileReader(),
+    new LocalCertificateFileStorageAdapter(),
+  );
 
   beforeEach(() => {
     vi.clearAllMocks();

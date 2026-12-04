@@ -1,5 +1,6 @@
 // src/seed/specialty.seed.ts
 import prisma from "../shared/database/prisma";
+import { safeOperationalErrorCode } from "@/shared/observability/safe-operational-error-code";
 
 export async function seedSpecialties() {
   const specialties = [
@@ -22,7 +23,9 @@ export async function seedSpecialties() {
       });
       console.log(`[SEED] Specialty creada: ${specialty.name} ✅`);
     } catch (error) {
-      console.error(`[SEED] Error creando specialty ${specialty.name}:`, error);
+      console.error("[Seed] specialty upsert failed", {
+        code: safeOperationalErrorCode(error, "UNKNOWN_SEED_ERROR"),
+      });
     }
   }
 }

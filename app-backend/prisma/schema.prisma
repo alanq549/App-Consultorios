@@ -305,7 +305,8 @@ model ProfessionalProfile {
   ratingAvg   Float @default(0)
   ratingCount Int   @default(0)
 
-  user               User                            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Explicit deletion is required so certificate files can be queued before profile/user removal.
+  user               User                            @relation(fields: [userId], references: [id], onDelete: Restrict)
   specialties        ProfessionalSpecialty[]
   services           Service[]
   schedules          Schedule[]
@@ -340,9 +341,30 @@ model Certificate {
   issuedDate DateTime
   fileUrl    String
   profileId  Int
-  profile    ProfessionalProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  /// Block profile deletion while certificates exist; their files must first enter the cleanup outbox.
+  profile    ProfessionalProfile @relation(fields: [profileId], references: [id], onDelete: Restrict)
 
   @@index([profileId])
+}
+
+/// Profiles-owned durable cleanup for private certificate files. The source certificate row is
+/// deleted in the same transaction that creates this event; file deletion is retried separately.
+model CertificateFileCleanupEvent {
+  id                Int                             @id @default(autoincrement())
+  certificateId     Int
+  fileReference     String
+  requestedByUserId Int
+  status            CertificateFileCleanupStatus    @default(PENDING)
+  attemptCount      Int                             @default(0)
+  nextAttemptAt     DateTime                        @default(now())
+  leaseToken        String?
+  leaseUntil        DateTime?
+  lastErrorCode     String?
+  createdAt         DateTime                        @default(now())
+  completedAt       DateTime?
+
+  @@index([status, nextAttemptAt, leaseUntil])
+  @@index([certificateId, createdAt])
 }
 
 model SocialLink {
@@ -578,6 +600,7 @@ model ReviewOutboxEvent {
   id                    Int                @id @default(autoincrement())
   eventId               String             @unique @default(uuid()) @db.Uuid
   reviewId              Int
+  tenantIdSnapshot      Int?
   aggregateVersion      Int
   eventType             String
   professionalProfileId Int
@@ -594,6 +617,7 @@ model ReviewOutboxEvent {
 
   @@unique([reviewId, aggregateVersion, eventType])
   @@index([status, nextAttemptAt, createdAt, id])
+  @@index([tenantIdSnapshot, status, nextAttemptAt])
 }
 
 model ReviewOutboxRedriveAudit {
@@ -955,6 +979,13 @@ enum AppointmentOutboxStatus {
 enum ReviewOutboxStatus {
   PENDING
   PROCESSED
+  DEAD
+}
+
+enum CertificateFileCleanupStatus {
+  PENDING
+  LEASED
+  DONE
   DEAD
 }
 

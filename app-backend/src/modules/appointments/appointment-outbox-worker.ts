@@ -11,10 +11,11 @@ export async function processAppointmentOutboxBatch(
   client: PrismaClient = prisma,
   redis?: IORedis,
   onlyEventId?: number,
+  stream = "appointments:events",
 ): Promise<number> {
   if (!redis) throw new Error("Redis es obligatorio para publicar el outbox de citas.");
   const dispatcher = new PrismaAppointmentOutboxDispatcher(
-    new RedisAppointmentEventPublisher(redis),
+    new RedisAppointmentEventPublisher(redis, stream),
     new PrismaOutboxNotificationConsumer(),
     client,
   );

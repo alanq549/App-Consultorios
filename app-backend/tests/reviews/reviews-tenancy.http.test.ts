@@ -636,11 +636,12 @@ describe("Reseñas multi-tenant — listado público y lecturas por propiedad", 
     expect(after.ratingCount).toBe(expectedCount);
     expect(after.ratingAvg).toBeCloseTo(expectedAverage, 8);
 
-    const review = await prisma.review.findUniqueOrThrow({ where: { appointmentId: firstAppointment } });
+    const review = await prisma.review.findUniqueOrThrow({ where: { appointmentId: firstAppointment }, select: { id: true, tenantIdSnapshot: true } });
     const projectionWorker = new ProfileReviewRatingOutboxConsumer(prisma);
     const eventV3 = await prisma.reviewOutboxEvent.create({
       data: {
         reviewId: review.id,
+        tenantIdSnapshot: review.tenantIdSnapshot,
         aggregateVersion: 3,
         eventType: "ReviewStateChanged",
         professionalProfileId: profileA,
@@ -651,6 +652,7 @@ describe("Reseñas multi-tenant — listado público y lecturas por propiedad", 
     await prisma.reviewOutboxEvent.create({
       data: {
         reviewId: review.id,
+        tenantIdSnapshot: review.tenantIdSnapshot,
         aggregateVersion: 2,
         eventType: "ReviewStateChanged",
         professionalProfileId: profileA,

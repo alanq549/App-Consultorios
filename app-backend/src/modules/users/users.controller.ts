@@ -33,6 +33,7 @@ import { PrismaAdminProfileRepository } from "@/modules/profiles/infrastructure/
 import { PrismaUserConfigReader } from "@/modules/profiles/infrastructure/prisma/prisma-user-config-reader";
 import { LocalStorageAdapter } from "@/modules/profiles/infrastructure/storage/local-storage.adapter";
 import { mapProfileErrorToHttp } from "@/modules/profiles/http/profile-error-mapper";
+import { safeOperationalErrorCode } from "@/shared/observability/safe-operational-error-code";
 
 // Errores de Dominio
 import {
@@ -198,13 +199,9 @@ export class UsersController {
           try {
             await fs.promises.unlink(req.file.path);
           } catch (unlinkErr) {
-            console.error(
-              "Fallo observable al limpiar archivo temporal tras error de validación:",
-              {
-                path: req.file.path,
-                error: unlinkErr,
-              }
-            );
+            console.error("[Profiles] temporary avatar cleanup failed", {
+              code: safeOperationalErrorCode(unlinkErr, "UNKNOWN_AVATAR_CLEANUP_ERROR"),
+            });
           }
         }
 
@@ -217,13 +214,9 @@ export class UsersController {
         }
 
         // Si es un fallo operativo de filesystem (EIO, permisos, etc.), registrar y propagar como 500
-        console.error(
-          "Error operativo de filesystem al leer o validar el archivo subido:",
-          {
-            path: req.file.path,
-            error: err,
-          }
-        );
+        console.error("[Profiles] uploaded avatar validation failed", {
+          code: safeOperationalErrorCode(err, "UNKNOWN_AVATAR_VALIDATION_ERROR"),
+        });
         return next(err);
       }
 

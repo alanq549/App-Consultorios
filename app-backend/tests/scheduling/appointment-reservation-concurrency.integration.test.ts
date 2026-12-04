@@ -37,17 +37,23 @@ import { PrismaIdempotencyRepository } from "@/modules/appointments/infrastructu
 import { PrismaGuestRetentionRepository } from "@/modules/appointments/infrastructure/prisma/prisma-guest-retention-repository";
 import { PrismaOutboxNotificationConsumer } from "@/modules/notifications/infrastructure/appointments/prisma-outbox-notification-consumer";
 import { createPrismaTransactionContext } from "@/shared/database/prisma-transaction-context";
+import { assertIsolatedRedisTestTarget } from "@/shared/observability/assert-isolated-redis-test-target";
 
 const SUITE_TIMEOUT_MS = 30_000;
 const LOCK_DETECTION_TIMEOUT_MS = 3_000;
 const START_MIN = 600;
 const testDatabaseUrl = process.env.TEST_DATABASE_URL_PSG;
+const runIntegration = process.env.RUN_SCHEDULING_INTEGRATION === "1";
+const allowSharedRedis = process.env.TEST_REDIS_ALLOW_SHARED_INSTANCE === "true";
+const testNamespace = process.env.TEST_REDIS_NAMESPACE?.trim();
 const testPrisma = testDatabaseUrl
   ? new PrismaClient({ datasources: { db: { url: testDatabaseUrl } } })
   : null;
-const testRedisUrl = process.env.TEST_REDIS_URL;
-if (!testRedisUrl) throw new Error("TEST_REDIS_URL es obligatorio para procesar el outbox en esta integración.");
-const testRedis = new IORedis(testRedisUrl, { lazyConnect: true, enableOfflineQueue: false, maxRetriesPerRequest: 1 });
+const testRedisUrl = runIntegration ? process.env.TEST_REDIS_URL ?? (allowSharedRedis ? process.env.REDIS_URL : undefined) : undefined;
+if (runIntegration && (!testDatabaseUrl || !testRedisUrl || (allowSharedRedis && !testNamespace))) throw new Error("RUN_SCHEDULING_INTEGRATION=1 requiere TEST_DATABASE_URL_PSG y TEST_REDIS_URL; Redis compartido requiere TEST_REDIS_ALLOW_SHARED_INSTANCE=true y TEST_REDIS_NAMESPACE.");
+const testEventStream = `test:${testNamespace ?? "isolated"}:appointments:scheduling:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+const testRedis = new IORedis(testRedisUrl ?? "redis://disabled:disabled@localhost:6379", { lazyConnect: true, enableOfflineQueue: false, maxRetriesPerRequest: 1 });
+let testRedisConnected = false;
 
 interface Scenario {
   userId: number;
@@ -59,7 +65,7 @@ interface Scenario {
   date: string;
 }
 
-describe("Integración Scheduling: serialización de reservas por el lock de ProfessionalProfile (PostgreSQL)", () => {
+describe.skipIf(!runIntegration)("Integración Scheduling: serialización de reservas por el lock de ProfessionalProfile (PostgreSQL + Redis)", () => {
   const schedules = new PrismaScheduleReader();
   const appointmentReader = new PrismaActiveAppointmentReader();
   const bookingAdapter = new PrismaAppointmentBookingAdapter({
@@ -113,12 +119,16 @@ describe("Integración Scheduling: serialización de reservas por el lock de Pro
     if (databaseRows[0]?.database !== target.databaseName) {
       throw new Error("Prisma no está conectado a la base PostgreSQL de test esperada.");
     }
-    const redisHost = new URL(testRedisUrl!).hostname.toLowerCase();
-    if (redisHost !== process.env.TEST_REDIS_HOST?.trim().toLowerCase() || !redisHost.endsWith(".upstash.io")) {
-      throw new Error("Redis no coincide con TEST_REDIS_HOST dedicado.");
-    }
+    assertIsolatedRedisTestTarget({
+      url: testRedisUrl!,
+      expectedHost: process.env.TEST_REDIS_HOST,
+      applicationHost: process.env.APP_REDIS_HOST_FOR_TEST_GUARD,
+      allowSharedInstance: allowSharedRedis,
+      testNamespace,
+    });
     await testRedis.connect();
     if (await testRedis.ping() !== "PONG") throw new Error("Redis integration no respondió PING.");
+    testRedisConnected = true;
 
     // Appointments consumen el contrato `CatalogReader` y la proyección de disponibilidad; se
     // ensamblan los adaptadores Prisma como lo hace el composition root, para no depender de
@@ -178,7 +188,12 @@ describe("Integración Scheduling: serialización de reservas por el lock de Pro
         .catch(() => {});
     }
     await testPrisma?.$disconnect();
-    await testRedis.quit();
+    if (testRedisConnected) {
+      await testRedis.del(testEventStream);
+      await testRedis.quit();
+    } else {
+      testRedis.disconnect();
+    }
   }, SUITE_TIMEOUT_MS);
 
   /// Siembra un profesional aprobado, afiliado ACTIVE a un tenant ACTIVE, con una oferta activa,
@@ -450,7 +465,7 @@ describe("Integración Scheduling: serialización de reservas por el lock de Pro
           where: { payload: { path: ["appointmentId"], equals: createdAppointment.id } },
         });
         expect(outboxEvent.processedAt).toBeNull();
-        await processAppointmentOutboxBatch(50, testPrisma!, testRedis, outboxEvent.id);
+        await processAppointmentOutboxBatch(50, testPrisma!, testRedis, outboxEvent.id, testEventStream);
         const processedEvent = await testPrisma!.appointmentOutboxEvent.findUniqueOrThrow({
           where: { id: outboxEvent.id },
         });

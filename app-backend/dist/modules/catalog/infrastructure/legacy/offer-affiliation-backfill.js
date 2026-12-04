@@ -25,6 +25,7 @@ exports.buildOfferAffiliationInventory = buildOfferAffiliationInventory;
 exports.applyOfferAffiliationMappingEntries = applyOfferAffiliationMappingEntries;
 const node_fs_1 = require("node:fs");
 const prisma_1 = __importDefault(require("../../../../src/shared/database/prisma"));
+const safe_operational_error_code_1 = require("@/shared/observability/safe-operational-error-code");
 const offer_affiliation_mapping_1 = require("./offer-affiliation-mapping");
 /**
  * Construye el reporte de dry-run: lee todas las ofertas, las afiliaciones activas de sus
@@ -199,7 +200,9 @@ async function main() {
 if (require.main === module) {
     main()
         .catch((error) => {
-        console.error("[offer-affiliation-backfill] Falló:", error);
+        console.error("[offer-affiliation-backfill] failed", {
+            code: (0, safe_operational_error_code_1.safeOperationalErrorCode)(error, "UNKNOWN_OFFER_BACKFILL_ERROR"),
+        });
         process.exitCode = 1;
     })
         .finally(() => {

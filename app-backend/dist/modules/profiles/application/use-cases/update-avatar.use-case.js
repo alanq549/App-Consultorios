@@ -3,6 +3,7 @@
 /// Caso de uso: Actualizar avatar de usuario desacoplado de fs/path mediante StoragePort (Misión 5 - Fase 4).
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.UpdateAvatarUseCase = void 0;
+const safe_operational_error_code_1 = require("@/shared/observability/safe-operational-error-code");
 const profile_errors_1 = require("../../domain/profile-errors");
 class UpdateAvatarUseCase {
     constructor(clientProfileRepo, professionalProfileRepo, adminProfileRepo, storagePort) {
@@ -54,7 +55,9 @@ class UpdateAvatarUseCase {
                 await this.storagePort.deleteFile(newAvatar);
             }
             catch (cleanupErr) {
-                console.warn("No se pudo limpiar archivo nuevo tras fallo:", cleanupErr);
+                console.warn("[Profiles] avatar cleanup failed", {
+                    code: (0, safe_operational_error_code_1.safeOperationalErrorCode)(cleanupErr, "UNKNOWN_AVATAR_CLEANUP_ERROR"),
+                });
             }
             throw error;
         }
@@ -65,7 +68,9 @@ class UpdateAvatarUseCase {
             }
             catch (err) {
                 // Fallo de borrado en storage no debe revertir el avatar guardado exitosamente
-                console.warn("No se pudo eliminar el avatar antiguo del storage:", err);
+                console.warn("[Profiles] previous avatar cleanup failed", {
+                    code: (0, safe_operational_error_code_1.safeOperationalErrorCode)(err, "UNKNOWN_AVATAR_CLEANUP_ERROR"),
+                });
             }
         }
         return { avatar: newAvatar };

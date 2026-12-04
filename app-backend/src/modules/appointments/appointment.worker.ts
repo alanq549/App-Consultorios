@@ -2,6 +2,8 @@
 import cron from "node-cron";
 import { appointmentsContainer } from "@/app.wiring";
 import { purgeAppointmentOutboxBatch } from "./infrastructure/prisma/prisma-appointment-outbox-dispatcher";
+import { safeOperationalErrorCode } from "@/shared/observability/safe-operational-error-code";
+import { backgroundWorkersEnabled } from "@/shared/observability/background-workers-enabled";
 
 let outboxSchemaUnavailable = false;
 
@@ -22,7 +24,9 @@ function reportOutboxSchemaError(error: unknown, job: string): void {
     outboxSchemaUnavailable = true;
     return;
   }
-  console.error(`❌ Error en ${job}:`, error);
+  console.error(`[Worker] ${job} failed`, {
+    code: safeOperationalErrorCode(error, "UNKNOWN_APPOINTMENT_WORKER_ERROR"),
+  });
 }
 
 
@@ -31,7 +35,7 @@ function reportOutboxSchemaError(error: unknown, job: string): void {
 // Cron job para revisar citas cada minuto.
 // Es un orquestador de alcance global: procesa las citas de todos los tenants sin asumir un
 // tenant por defecto. Las transiciones y escrituras viven en adaptadores/casos de uso.
-cron.schedule("* * * * * *", async () => {
+if (backgroundWorkersEnabled()) cron.schedule("* * * * * *", async () => {
   if (outboxSchemaUnavailable) return;
   try {
     const outboxEvents = await appointmentsContainer.processAppointmentOutboxBatch(50);
@@ -42,9 +46,9 @@ cron.schedule("* * * * * *", async () => {
   } catch (error) {
     reportOutboxSchemaError(error, "outbox de citas");
   }
-})
+});
 
-cron.schedule("* * * * *", async () => {
+if (backgroundWorkersEnabled()) cron.schedule("* * * * *", async () => {
   if (outboxSchemaUnavailable) return;
   try {
     const changes = await appointmentsContainer.completeAppointmentUseCase.execute();
@@ -64,7 +68,7 @@ export async function runGuestRetentionJob(batchSize = 50, leaseDurationMinutes 
 
 // Cron job para retención y anonimización de datos de invitados (D0-12)
 // Se ejecuta periódicamente cada 5 minutos procesando lotes de invitados elegibles y renovando leases
-cron.schedule("*/5 * * * *", async () => {
+if (backgroundWorkersEnabled()) cron.schedule("*/5 * * * *", async () => {
   if (!outboxSchemaUnavailable) {
     try {
       const purgedOutbox = await purgeAppointmentOutboxBatch();
@@ -81,7 +85,9 @@ cron.schedule("*/5 * * * *", async () => {
       );
     }
   } catch (error) {
-    console.error("❌ Error en job de retención de invitados:", error);
+    console.error("[Worker] guest retention job failed", {
+      code: safeOperationalErrorCode(error, "UNKNOWN_GUEST_RETENTION_ERROR"),
+    });
   }
 });
 

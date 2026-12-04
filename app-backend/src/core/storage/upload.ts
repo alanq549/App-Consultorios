@@ -11,6 +11,13 @@ export const MIME_EXTENSIONS: Record<string, string[]> = {
   "application/pdf": [".pdf"],
 };
 
+export function resolveFileStorageRoot(
+  env: NodeJS.ProcessEnv = process.env,
+  cwd = process.cwd(),
+): string {
+  return path.resolve(env.FILE_STORAGE_ROOT?.trim() || path.join(cwd, "public"));
+}
+
 /**
  * Valida la firma binaria (magic bytes) del archivo para certificar el formato real del contenido.
  */
@@ -132,7 +139,7 @@ export function createUploader(
   ],
   maxSizeBytes: number = 10 * 1024 * 1024
 ) {
-  const uploadPath = path.join(process.cwd(), "public", folder);
+  const uploadPath = path.resolve(resolveFileStorageRoot(), folder);
 
   // Asegurar que la carpeta exista siempre
   if (!fs.existsSync(uploadPath)) {

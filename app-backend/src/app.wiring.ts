@@ -32,6 +32,7 @@ import { createAdminRouter } from "@/modules/admin/admin.routes";
 import { createProfessionalProfileRouter } from "@/modules/users/professionalprofile/professionalprofile.routes";
 import { AuthService } from "@/modules/auth/auth.service";
 import IORedis from "ioredis";
+import { assertIsolatedRedisTestTarget } from "@/shared/observability/assert-isolated-redis-test-target";
 import { createAppointmentsCompositionRoot } from "@/modules/appointments/appointments.wiring";
 import { createSchedulingCompositionRoot } from "@/modules/scheduling/scheduling.wiring";
 import { createPaymentsCompositionRoot } from "@/modules/payments/payments.wiring";
@@ -139,19 +140,22 @@ const isTestRuntime = process.env.VITEST === "true" || process.env.NODE_ENV === 
 function resolveRedisUrl(): string | undefined {
   if (!isTestRuntime) return process.env.REDIS_URL;
 
-  const testRedisUrl = process.env.TEST_REDIS_URL;
+  // Local HTTP/unit suites may opt into the explicit in-memory test limiter without
+  // opening a connection to the configured remote test Redis.
+  if (process.env.TEST_REDIS_DISABLED === "true") return undefined;
+
+  const allowSharedRedis = process.env.TEST_REDIS_ALLOW_SHARED_INSTANCE === "true";
+  const testRedisUrl = process.env.TEST_REDIS_URL ?? (allowSharedRedis ? process.env.REDIS_URL : undefined);
   const expectedHost = process.env.TEST_REDIS_HOST?.trim().toLowerCase();
-  if (!testRedisUrl || !expectedHost) {
-    throw new Error("Vitest requiere TEST_REDIS_URL y TEST_REDIS_HOST; no se permite usar REDIS_URL.");
+  const testNamespace = process.env.TEST_REDIS_NAMESPACE?.trim();
+  if (!testRedisUrl || !expectedHost || (allowSharedRedis && !testNamespace)) {
+    throw new Error("Vitest requiere TEST_REDIS_URL/TEST_REDIS_HOST; Redis compartido requiere TEST_REDIS_ALLOW_SHARED_INSTANCE=true y TEST_REDIS_NAMESPACE.");
   }
 
-  const testHost = new URL(testRedisUrl).hostname.toLowerCase();
-  if (
-    testHost !== expectedHost ||
-    !testHost.endsWith(".upstash.io")
-  ) {
-    throw new Error("TEST_REDIS_URL debe coincidir con TEST_REDIS_HOST y ser un endpoint Upstash.");
-  }
+  const applicationHost = process.env.REDIS_URL
+    ? new URL(process.env.REDIS_URL).hostname.toLowerCase()
+    : undefined;
+  assertIsolatedRedisTestTarget({ url: testRedisUrl, expectedHost, applicationHost, allowSharedInstance: allowSharedRedis, testNamespace });
   return testRedisUrl;
 }
 

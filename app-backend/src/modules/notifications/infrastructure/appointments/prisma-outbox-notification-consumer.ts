@@ -30,18 +30,35 @@ export class PrismaOutboxNotificationConsumer implements OutboxNotificationConsu
     if (event.eventType !== "APPOINTMENT_CREATED" && event.eventType !== "APPOINTMENT_STATUS_CHANGED") return "PROCESSED";
     const rawPayload = readPayload(event);
     const db = extractPrismaClientFromContext(txContext);
-    const appointmentSnapshot = await db.appointment.findUnique({ where: { id: event.aggregateId }, select: { tenantIdSnapshot: true } });
+    const appointmentSnapshot = await db.appointment.findUnique({
+      where: { id: event.aggregateId },
+      select: {
+        tenantIdSnapshot: true,
+        clientProfile: { select: { userId: true } },
+        professional: { select: { userId: true } },
+      },
+    });
     const canEnrich = rawPayload.eventVersion !== 2 || (event.deliveryGeneration ?? 0) > 0;
     const payload: AppointmentNotificationPayload = canEnrich && appointmentSnapshot
-      ? { ...rawPayload, eventVersion: 2, audienceScope: appointmentSnapshot.tenantIdSnapshot === null ? "PERSONAL" : "TENANT", tenantIdSnapshot: appointmentSnapshot.tenantIdSnapshot }
+      ? {
+          ...rawPayload,
+          clientUserId: appointmentSnapshot.clientProfile?.userId ?? null,
+          professionalUserId: appointmentSnapshot.professional.userId,
+          eventVersion: 2,
+          audienceScope: appointmentSnapshot.tenantIdSnapshot === null ? "PERSONAL" : "TENANT",
+          tenantIdSnapshot: appointmentSnapshot.tenantIdSnapshot,
+        }
       : rawPayload;
     const snapshotMatches = !!appointmentSnapshot && payload.tenantIdSnapshot === appointmentSnapshot.tenantIdSnapshot;
     const aggregateMatches = payload.appointmentId === event.aggregateId;
+    const participantsMatch = !!appointmentSnapshot
+      && payload.clientUserId === (appointmentSnapshot.clientProfile?.userId ?? null)
+      && payload.professionalUserId === appointmentSnapshot.professional.userId;
     const validScope = payload.audienceScope === "TENANT"
       ? typeof payload.tenantIdSnapshot === "number" && Number.isSafeInteger(payload.tenantIdSnapshot)
       : (payload.audienceScope === "PERSONAL" || payload.audienceScope === "GLOBAL") && payload.tenantIdSnapshot === null;
     const inboxKey = { consumerName: "appointment-notifications-v2", eventId: event.eventId };
-    const validEnvelope = snapshotMatches && aggregateMatches && validScope && payload.eventVersion === 2;
+    const validEnvelope = snapshotMatches && aggregateMatches && participantsMatch && validScope && payload.eventVersion === 2;
     const recorded = await db.notificationEventInbox.createMany({ data: [{ ...inboxKey, eventType: event.eventType, eventVersion: payload.eventVersion ?? 1, status: validEnvelope ? "PROCESSED" : "QUARANTINED", errorCode: validEnvelope ? null : "LEGACY_OR_INVALID_AUDIENCE", processedAt: validEnvelope ? new Date() : null }], skipDuplicates: true });
     if (recorded.count === 0) {
       const existing = await db.notificationEventInbox.findUnique({ where: { consumerName_eventId: inboxKey } });
